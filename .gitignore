@@ -1,37 +1,27 @@
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+# runtime data & secrets (never commit)
+data/
 *.db
-*.db-shm
 *.db-wal
-*.index
-*.bak
-*.log
-plugin_data/
-.DS_Store
-.env
-
-# --- test / tooling caches (never commit) ---
-.pytest_cache/
-.tox/
-.mypy_cache/
-.ruff_cache/
-.coverage
-coverage.xml
-htmlcov/
-
-# --- plugin runtime state (contains user data / provider bindings) ---
-provider_bindings.json
+*.db-shm
 *.sqlite
 *.sqlite3
-*.sqlite-shm
-*.sqlite-wal
+.env
+*.key
+settings.json
 
-# --- virtualenv / packaging ---
+# python
 .venv/
 venv/
-env/
+__pycache__/
+*.py[cod]
 *.egg-info/
 build/
 dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/

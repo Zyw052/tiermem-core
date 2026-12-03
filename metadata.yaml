@@ -1,8 +1,0 @@
-name: astrbot_plugin_agent_memory
-desc: 零容器轻量分层长期记忆内核（L1 工作窗口 / L2 情景记忆 + superseded 演化链 / L3 时序知识图谱；单 SQLite 文件部署，内置记忆面板 WebUI，宿主 Provider 直连 + 系统噪声过滤 + 死信队列闭环）
-version: 1.1.0
-author: Zyw052
-repo: "https://github.com/Zyw052/tiermem-core"
-views:
-  - name: dashboard
-    title: 记忆面板
