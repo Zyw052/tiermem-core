@@ -22,7 +22,7 @@ async def test_status_shape(local_client):
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
-        assert data["tools"] == ["remember", "recall", "forget", "profile", "list"]
+        assert data["tools"] == ["remember", "recall", "forget", "profile", "list", "ingest_turn"]
         assert data["endpoints"]["mcp"] == "/mcp"
         assert data["stats"]["fts5"] is True
         assert "embedding" in data

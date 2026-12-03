@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import httpx
 
-EXPECTED = {"remember", "recall", "forget", "profile", "list"}
+EXPECTED = {"remember", "recall", "forget", "profile", "list", "ingest_turn"}
 
 
 async def test_tools_list_and_full_flow(live_server, mcp):

@@ -10,7 +10,7 @@ async def test_healthz_is_public(local_client, remote_client):
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "ok"
-        assert set(data["tools"]) == {"remember", "recall", "forget", "profile", "list"}
+        assert set(data["tools"]) == {"remember", "recall", "forget", "profile", "list", "ingest_turn"}
     async with remote_client() as c:
         assert (await c.get("/healthz")).status_code == 200
         assert (await c.get("/api/status")).status_code == 401

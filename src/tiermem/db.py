@@ -195,6 +195,20 @@ class MemoryEngine:
                     ON kg_edges(tenant_id, project_id, src_id);
                 CREATE INDEX IF NOT EXISTS idx_kg_dst
                     ON kg_edges(tenant_id, project_id, dst_id);
+                CREATE TABLE IF NOT EXISTS turn_buffer (
+                    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'agent',
+                    user_id TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'user',
+                    text TEXT NOT NULL,
+                    meta_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_turn_buffer_tenant
+                    ON turn_buffer(tenant_id, rowid);
                 """
             )
             columns = {
@@ -746,6 +760,105 @@ class MemoryEngine:
                 "DELETE FROM kg_edges WHERE tenant_id=? AND (src_id=? OR dst_id=?)",
                 (tenant_id, record_id, record_id),
             )
+
+    # --------------------------------------------------------------- buffer
+    def buffer_ingest(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str = "",
+        agent_id: str = "",
+        scope: str = "agent",
+        user_id: str = "",
+        role: str = "user",
+        text: str,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Append one conversational turn to the consolidation buffer."""
+        content = str(text or "").strip()
+        if not content:
+            raise ValueError("text must not be empty")
+        role = str(role or "user").strip().lower()[:32] or "user"
+        now = time.time()
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "INSERT INTO turn_buffer(tenant_id, project_id, agent_id, scope,"
+                " user_id, role, text, meta_json, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    tenant_id,
+                    project_id,
+                    agent_id,
+                    _valid_scope(scope),
+                    user_id,
+                    role,
+                    content,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now,
+                ),
+            )
+            rowid = int(cursor.lastrowid)
+            count = int(
+                self._conn.execute(
+                    "SELECT COUNT(1) FROM turn_buffer WHERE tenant_id=?",
+                    (tenant_id,),
+                ).fetchone()[0]
+            )
+        return {"id": rowid, "buffer_count": count, "created_at": now}
+
+    def buffer_status(self, tenant_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(1) AS total, MIN(rowid) AS oldest,"
+                " MAX(created_at) AS latest FROM turn_buffer WHERE tenant_id=?",
+                (tenant_id,),
+            ).fetchone()
+        return {
+            "buffer_count": int(row["total"] or 0),
+            "oldest_id": int(row["oldest"]) if row["oldest"] is not None else None,
+            "latest_at": float(row["latest"]) if row["latest"] else 0.0,
+        }
+
+    def buffer_rows(self, tenant_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 500), 2000))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT rowid, * FROM turn_buffer WHERE tenant_id=?"
+                " ORDER BY rowid ASC LIMIT ?",
+                (tenant_id, limit),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except (ValueError, TypeError):
+                meta = {}
+            out.append(
+                {
+                    "id": int(row["rowid"]),
+                    "role": row["role"],
+                    "text": row["text"],
+                    "scope": row["scope"],
+                    "project": row["project_id"],
+                    "agent": row["agent_id"],
+                    "user_id": row["user_id"],
+                    "meta": meta,
+                    "created_at": float(row["created_at"]),
+                }
+            )
+        return out
+
+    def buffer_clear(self, tenant_id: str, rowids: Iterable[int]) -> int:
+        ids = [int(x) for x in rowids]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                f"DELETE FROM turn_buffer WHERE tenant_id=? AND rowid IN ({placeholders})",
+                [tenant_id, *ids],
+            )
+            return int(cursor.rowcount or 0)
 
     # ----------------------------------------------------------------- stat
     def stats(self, tenant_id: str) -> dict[str, Any]:

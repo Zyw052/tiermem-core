@@ -25,6 +25,11 @@ RUNTIME_KEYS = (
     "default_scope",
     "default_project",
     "default_agent",
+    "consolidate_enabled",
+    "consolidate_every_n_turns",
+    "llm_base_url",
+    "llm_model",
+    "llm_api_key",
 )
 
 
@@ -46,6 +51,10 @@ def _float(value: Any, default: float) -> float:
         return float(str(value).strip())
     except (TypeError, ValueError):
         return default
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, int(value)))
 
 
 def _scope(value: Any, default: str = "agent") -> str:
@@ -97,6 +106,11 @@ class Config:
     embed_dim: int = 1024
     embed_timeout: float = 20.0
     half_life_days: float = 30.0
+    consolidate_enabled: bool = False
+    consolidate_every_n_turns: int = 25
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: str = ""
 
     # ------------------------------------------------------------------ load
     @classmethod
@@ -160,6 +174,29 @@ class Config:
             half_life_days=_float(
                 pick("half_life_days", "TIERMEM_HALF_LIFE_DAYS", 30.0), 30.0
             ),
+            consolidate_enabled=_bool(
+                pick(
+                    "consolidate_enabled",
+                    "TIERMEM_CONSOLIDATE_ENABLED",
+                    False,
+                ),
+                False,
+            ),
+            consolidate_every_n_turns=_clamp(
+                _int(
+                    pick(
+                        "consolidate_every_n_turns",
+                        "TIERMEM_CONSOLIDATE_EVERY_N_TURNS",
+                        25,
+                    ),
+                    25,
+                ),
+                5,
+                200,
+            ),
+            llm_base_url=str(pick("llm_base_url", "TIERMEM_LLM_BASE_URL", "")),
+            llm_model=str(pick("llm_model", "TIERMEM_LLM_MODEL", "")),
+            llm_api_key=str(pick("llm_api_key", "TIERMEM_LLM_API_KEY", "")),
         )
 
     # --------------------------------------------------------------- runtime
@@ -185,6 +222,13 @@ class Config:
                 "has_key": bool(self.embed_api_key),
             },
             "half_life_days": self.half_life_days,
+            "consolidator": {
+                "enabled": self.consolidate_enabled,
+                "every_n_turns": self.consolidate_every_n_turns,
+                "llm_base_url": self.llm_base_url,
+                "llm_model": self.llm_model,
+                "has_llm_key": bool(self.llm_api_key),
+            },
         }
 
     def save_runtime(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -203,6 +247,10 @@ class Config:
             value = updates[key]
             if key in ("embed_dim",):
                 value = _int(value, self.embed_dim)
+            elif key == "consolidate_every_n_turns":
+                value = _clamp(_int(value, self.consolidate_every_n_turns), 5, 200)
+            elif key == "consolidate_enabled":
+                value = _bool(value, self.consolidate_enabled)
             elif key in ("embed_timeout", "half_life_days"):
                 value = _float(value, getattr(self, key))
             elif key == "default_scope":

@@ -316,6 +316,28 @@
   .test-result { margin-top: 10px; font-size: 12px; color: var(--muted); min-height: 18px; word-break: break-word; }
   .test-result.ok { color: var(--ok); }
   .test-result.err { color: var(--danger); }
+  .subcard {
+    background: var(--panel-2); border: 1px solid var(--hairline);
+    border-radius: 12px; padding: 14px 14px 4px; margin-bottom: 13px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+  }
+  .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; margin-bottom: 13px; -webkit-user-select: none; user-select: none; }
+  .toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .toggle .track {
+    width: 34px; height: 19px; border-radius: 999px; background: var(--hairline-2);
+    position: relative; flex: none; transition: background .18s ease;
+  }
+  .toggle .track::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px;
+    border-radius: 50%; background: var(--panel); box-shadow: 0 1px 3px rgba(0,0,0,.28);
+    transition: transform .18s cubic-bezier(.32,.72,0,1), background .18s ease;
+  }
+  .toggle input:checked + .track { background: var(--accent); }
+  .toggle input:checked + .track::after { transform: translateX(15px); background: #fff; }
+  .toggle input:focus-visible + .track { box-shadow: 0 0 0 3px var(--ring); }
+  .toggle .toggle-text { font-size: 12.5px; font-weight: 560; color: var(--text-2); }
+  .bufline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; color: var(--muted); font-size: 12px; }
+  .bufline strong { color: var(--accent); font-size: 15px; font-variant-numeric: tabular-nums; }
 
   .toast {
     position: fixed; bottom: 26px; left: 50%; z-index: 70;
@@ -477,6 +499,43 @@
         <div class="test-result" id="embedTestResult"></div>
         <div style="height:12px"></div>
 
+        <div class="section-title">N 轮推理总结入库</div>
+        <div class="subcard">
+          <label class="toggle" for="cfgConsolidate">
+            <input type="checkbox" id="cfgConsolidate" />
+            <span class="track"></span>
+            <span class="toggle-text">启用自动推理总结</span>
+          </label>
+          <div class="row">
+            <div class="field">
+              <label for="cfgEveryN">触发轮数 N</label>
+              <input class="input" id="cfgEveryN" type="number" min="5" max="200" step="1" />
+              <span class="help">缓冲达到 N 轮后后台自动整理，范围 5–200。</span>
+            </div>
+            <div class="field">
+              <label for="cfgLlmModel">推理模型（Model）</label>
+              <input class="input" id="cfgLlmModel" placeholder="例如 deepseek-reasoner" />
+              <span class="help">OpenAI 兼容 Chat Completions 接口的模型名。</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfgLlmBase">推理 LLM 服务地址（Base URL）</label>
+            <input class="input" id="cfgLlmBase" placeholder="例如 https://api.deepseek.com/v1" />
+            <span class="help">自动请求 <code>/chat/completions</code>，仅用于总结入库。</span>
+          </div>
+          <div class="field">
+            <label for="cfgLlmKey">推理 LLM API Key</label>
+            <input class="input" id="cfgLlmKey" type="password" placeholder="留空表示不修改" autocomplete="off" />
+            <span class="help">只保存在本机设置文件中，不会出现在页面或日志里。</span>
+          </div>
+          <div class="bufline">当前缓冲 <strong id="bufCount">—</strong> 轮<span id="bufMeta"></span></div>
+          <div class="row" style="margin-bottom:12px">
+            <button class="btn" id="btnTestLlm">测试推理 LLM 连通</button>
+            <button class="btn primary" id="btnConsolidateNow">立即整理缓冲</button>
+          </div>
+          <div class="test-result" id="llmTestResult"></div>
+        </div>
+
         <div class="section-title">记忆默认值</div>
         <div class="row">
           <div class="field">
@@ -633,7 +692,7 @@
     const res = await fetch(path, Object.assign({ headers: headers() }, opts || {}));
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (res.status === 401 && !authPromptLive) {
+    if (res.status === 401 && !authPromptLive && String(path).indexOf("/api/status") === 0) {
       openAuthModal((data && data.message) ? "接口返回 401：" + data.message + "。请填写有效令牌后重试。" : "接口返回 401，请填写有效令牌后重试。");
     }
     if (!res.ok) throw new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
@@ -759,8 +818,23 @@
     renderList(data);
   }
 
+  async function refreshBufferStatus() {
+    try {
+      const b = await api("/api/buffer/status");
+      $("bufCount").textContent = fmt(b.buffer_count);
+      const c = b.consolidator || {};
+      const parts = [];
+      if (c.running) parts.push("正在整理…");
+      if (c.last_run) parts.push("上次 " + ago(c.last_run));
+      if (c.last_error) parts.push("上次失败");
+      $("bufMeta").textContent = parts.length ? " · " + parts.join(" · ") : "";
+    } catch (_) {
+      $("bufCount").textContent = "—";
+    }
+  }
+
   async function refreshAll() {
-    try { await refreshStatus(); await refreshList(); }
+    try { await refreshStatus(); await refreshList(); await refreshBufferStatus(); }
     catch (e) { toast(e.message, true); }
   }
 
@@ -836,7 +910,14 @@
       $("cfgProject").value = c.config.default_project || "";
       $("cfgAgent").value = c.config.default_agent || "";
       $("cfgToken").value = token || "";
+      const k = c.config.consolidator || {};
+      $("cfgConsolidate").checked = !!k.enabled;
+      $("cfgEveryN").value = k.every_n_turns || 25;
+      $("cfgLlmBase").value = k.llm_base_url || "";
+      $("cfgLlmModel").value = k.llm_model || "";
+      $("cfgLlmKey").value = "";
       $("authMode").textContent = status ? status.identity.auth_mode : "—";
+      await refreshBufferStatus();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -921,8 +1002,15 @@
       default_scope: $("cfgScope").value,
       default_project: $("cfgProject").value.trim(),
       default_agent: $("cfgAgent").value.trim(),
+      consolidator: {
+        enabled: $("cfgConsolidate").checked,
+        every_n_turns: Number($("cfgEveryN").value) || 25,
+        llm_base_url: $("cfgLlmBase").value.trim(),
+        llm_model: $("cfgLlmModel").value.trim(),
+      },
     };
     if ($("cfgKey").value) body.embedding.api_key = $("cfgKey").value;
+    if ($("cfgLlmKey").value) body.consolidator.llm_api_key = $("cfgLlmKey").value;
     try {
       await api("/api/config", { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
       toast("设置已保存");
@@ -931,6 +1019,52 @@
     } catch (e) { toast(e.message, true); }
   });
   $("btnSaveToken").addEventListener("click", () => saveToken($("cfgToken").value));
+
+  $("btnTestLlm").addEventListener("click", async () => {
+    const out = $("llmTestResult");
+    out.className = "test-result";
+    out.textContent = "正在测试推理 LLM 连通…";
+    const consolidator = {
+      llm_base_url: $("cfgLlmBase").value.trim(),
+      llm_model: $("cfgLlmModel").value.trim(),
+    };
+    if ($("cfgLlmKey").value) consolidator.llm_api_key = $("cfgLlmKey").value;
+    try {
+      const r = await api("/api/config/test-llm", {
+        method: "POST",
+        headers: headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ consolidator }),
+      });
+      out.className = "test-result ok";
+      out.textContent = "连通成功：" + r.model + "，耗时 " + r.latency_ms + " 毫秒";
+      toast("推理 LLM 连通正常");
+    } catch (e) {
+      out.className = "test-result err";
+      out.textContent = "测试失败：" + e.message;
+      toast(e.message, true);
+    }
+  });
+
+  $("btnConsolidateNow").addEventListener("click", async () => {
+    const out = $("llmTestResult");
+    out.className = "test-result";
+    out.textContent = "正在整理缓冲…";
+    try {
+      const r = await api("/api/buffer/consolidate", { method: "POST" });
+      if (r.skipped) {
+        out.className = "test-result";
+        out.textContent = r.reason === "empty" ? "缓冲为空，无需整理。" : "已跳过：" + r.reason;
+      } else {
+        out.className = "test-result ok";
+        out.textContent = "整理完成：处理 " + r.processed_turns + " 轮，入库 " + r.stored + " 条。";
+      }
+      await refreshAll();
+    } catch (e) {
+      out.className = "test-result err";
+      out.textContent = "整理失败：" + e.message;
+      toast(e.message, true);
+    }
+  });
   $("btnCopySnip").addEventListener("click", async () => {
     const ok = await copyText($("snippet").textContent);
     if (ok) toast("已复制"); else toast("复制失败，请手动选择复制", true);
@@ -957,7 +1091,15 @@
   });
 
   renderSnippet();
-  refreshAll();
+  (async function boot() {
+    try {
+      await refreshStatus();
+      await refreshList();
+      await refreshBufferStatus();
+    } catch (e) {
+      if (!authPromptLive) toast(e.message, true);
+    }
+  })();
   setInterval(() => { refreshStatus().catch(() => {}); }, 20000);
 })();
 </script>
