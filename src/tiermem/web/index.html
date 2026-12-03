@@ -1,278 +1,587 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>tiermem · 长期记忆</title>
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#0a0a0e" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#f6f6f8" media="(prefers-color-scheme: light)" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%236670e0'%3E%3Cpath d='M12 2.6l8.2 4.6L12 11.8 3.8 7.2z'/%3E%3Cpath d='M4.4 12.1l7.6 4.3 7.6-4.3v2.3L12 18.7l-7.6-4.3z' opacity='.62'/%3E%3Cpath d='M4.4 16.6l7.6 4.3 7.6-4.3v2.3L12 23.2l-7.6-4.3z' opacity='.34'/%3E%3C/svg%3E" />
+<title>tiermem · 长期记忆控制台</title>
+<script>
+(function(){try{var t=localStorage.getItem("tiermem.theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.dataset.theme=t;}catch(e){}})();
+</script>
 <style>
   :root {
-    --bg: #0b0d12; --panel: #12151d; --panel-2: #171b25; --line: #242938;
-    --text: #e7eaf3; --muted: #8b93a7; --accent: #6ea8fe; --accent-2: #4ade80;
-    --danger: #f87171; --warn: #fbbf24; --radius: 14px;
-    --shadow: 0 10px 30px rgba(0,0,0,.35);
+    --bg: #0a0a0e;
+    --panel: #101016;
+    --panel-2: #17171f;
+    --hairline: rgba(255,255,255,.07);
+    --hairline-2: rgba(255,255,255,.14);
+    --text: #eceef4;
+    --text-2: #b9bec9;
+    --muted: #83899a;
+    --accent: #6670e0;
+    --accent-hover: #7a84ec;
+    --accent-soft: rgba(102,112,224,.16);
+    --ok: #46b98a;
+    --danger: #e06456;
+    --danger-soft: rgba(224,100,86,.13);
+    --code-bg: #0b0e16;
+    --code-text: #c9d4ec;
+    --shadow-1: 0 1px 2px rgba(0,0,0,.28), 0 6px 24px rgba(0,0,0,.24);
+    --header-bg: rgba(10,10,14,.72);
+    --overlay: rgba(4,5,9,.52);
+    --sheen: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,0) 44%);
+    --chip-c: #9299ab;
+    --chip-bg: rgba(255,255,255,.045);
+    --chip-global-c: #bcb3f4;
+    --chip-global-bg: rgba(140,128,242,.14);
+    --chip-project-c: #92b7f2;
+    --chip-project-bg: rgba(96,144,232,.14);
+    --chip-agent-c: #82d0a6;
+    --chip-agent-bg: rgba(78,196,138,.13);
+    --ring: rgba(102,112,224,.38);
     color-scheme: dark;
   }
-  @media (prefers-color-scheme: light) {
-    :root {
-      --bg: #f5f7fb; --panel: #ffffff; --panel-2: #f0f3f9; --line: #e2e7f0;
-      --text: #141821; --muted: #5d6678; --accent: #2563eb; --accent-2: #16a34a;
-      --danger: #dc2626; --warn: #b45309; --shadow: 0 8px 24px rgba(30,41,59,.10);
-      color-scheme: light;
-    }
+  [data-theme="light"] {
+    --bg: #f6f6f8;
+    --panel: #ffffff;
+    --panel-2: #f1f2f6;
+    --hairline: rgba(21,25,34,.09);
+    --hairline-2: rgba(21,25,34,.17);
+    --text: #17181d;
+    --text-2: #40444f;
+    --muted: #6e7380;
+    --accent: #4f59c9;
+    --accent-hover: #4048b8;
+    --accent-soft: rgba(79,89,201,.10);
+    --ok: #1e9e68;
+    --danger: #cc4638;
+    --danger-soft: rgba(204,70,56,.09);
+    --code-bg: #0d1117;
+    --code-text: #c9d4ec;
+    --shadow-1: 0 1px 2px rgba(23,26,33,.05), 0 10px 34px rgba(23,26,33,.08);
+    --header-bg: rgba(246,246,248,.78);
+    --overlay: rgba(23,26,33,.38);
+    --sheen: linear-gradient(180deg, rgba(255,255,255,.75), rgba(255,255,255,0) 44%);
+    --chip-c: #5c6270;
+    --chip-bg: rgba(21,25,34,.05);
+    --chip-global-c: #6b5fd8;
+    --chip-global-bg: rgba(107,95,216,.09);
+    --chip-project-c: #3b6ac8;
+    --chip-project-bg: rgba(59,106,200,.08);
+    --chip-agent-c: #217a53;
+    --chip-agent-bg: rgba(33,122,83,.09);
+    --ring: rgba(79,89,201,.26);
+    color-scheme: light;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
   body {
-    background: radial-gradient(1200px 600px at 80% -10%, rgba(110,168,254,.12), transparent 60%), var(--bg);
-    color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+    background:
+      radial-gradient(900px 460px at 85% -12%, var(--accent-soft), transparent 62%),
+      var(--bg);
+    color: var(--text);
+    font: 13.5px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
   button, input, select, textarea { font: inherit; color: inherit; }
-  a { color: var(--accent); }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 20px 60px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
-  .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .2px; }
-  .logo .mark { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), #a78bfa); box-shadow: 0 0 0 1px rgba(255,255,255,.08) inset; display: grid; place-items: center; font-size: 15px; }
-  .logo small { color: var(--muted); font-weight: 500; margin-left: 4px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
-  .dot.ok { background: var(--accent-2); box-shadow: 0 0 0 4px rgba(74,222,128,.12); }
-  .dot.err { background: var(--danger); }
-  header .grow { flex: 1; }
-  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 8px 13px; border-radius: 10px; cursor: pointer; transition: .15s; display: inline-flex; align-items: center; gap: 7px; }
-  .btn:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.primary:hover { filter: brightness(1.05); }
+  button { cursor: pointer; }
+  a { color: var(--accent); text-decoration: none; }
+  svg { display: block; }
+  ::selection { background: var(--accent-soft); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--hairline-2); border-radius: 8px; border: 2.5px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: var(--header-bg);
+    -webkit-backdrop-filter: blur(18px) saturate(170%);
+    backdrop-filter: blur(18px) saturate(170%);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .topbar-inner {
+    max-width: 1200px; margin: 0 auto; padding: 0 24px;
+    height: 58px; display: flex; align-items: center; gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px; flex: none;
+    display: grid; place-items: center; color: #fff;
+    background: linear-gradient(145deg, var(--accent-hover), var(--accent) 55%, #54569e);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 3px 10px rgba(70,80,190,.35);
+  }
+  .brand-name { font-weight: 660; letter-spacing: .01em; font-size: 14.5px; }
+  .brand-sub { color: var(--muted); font-size: 12px; margin-left: 2px; white-space: nowrap; }
+  .status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; transition: background .2s; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 4px rgba(70,185,138,.16); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
+  .topbar .grow { flex: 1; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    border: 1px solid var(--hairline); background: var(--panel);
+    color: var(--text-2); padding: 7px 13px; border-radius: 9px;
+    font-size: 12.5px; font-weight: 530; letter-spacing: .01em;
+    transition: transform .14s ease, border-color .14s ease, background .14s ease, color .14s ease, box-shadow .14s ease, filter .14s ease;
+    -webkit-user-select: none; user-select: none; white-space: nowrap;
+  }
+  .btn:hover { color: var(--text); border-color: var(--hairline-2); background: var(--panel-2); transform: translateY(-1px); }
+  .btn:active { transform: translateY(0); }
+  .btn.primary {
+    background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+    border-color: transparent; color: #fff;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 1px 2px rgba(40,46,110,.4);
+  }
+  .btn.primary:hover { filter: brightness(1.07); background: linear-gradient(180deg, var(--accent-hover), var(--accent)); }
   .btn.ghost { background: transparent; }
-  .btn.danger { color: var(--danger); border-color: rgba(248,113,113,.35); }
-  .btn.sm { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
-  .grid { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 12px; margin-bottom: 20px; }
-  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
-  .stat .k { color: var(--muted); font-size: 12px; letter-spacing: .04em; }
-  .stat .v { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .stat .s { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .main { display: grid; grid-template-columns: 1fr; gap: 18px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
-  .panel .head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
-  .panel .head h2 { margin: 0; font-size: 15px; font-weight: 650; }
-  .panel .body { padding: 14px 16px; }
-  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .input, .select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; outline: none; min-width: 0; }
-  .input:focus, .select:focus { border-color: var(--accent); }
-  .toolbar .grow { flex: 1; min-width: 180px; }
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-  .chip.global { color: #c4b5fd; border-color: rgba(167,139,250,.4); }
-  .chip.project { color: #93c5fd; border-color: rgba(110,168,254,.4); }
-  .chip.agent { color: #86efac; border-color: rgba(74,222,128,.4); }
-  .list { display: flex; flex-direction: column; }
-  .mem { padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: flex-start; }
+  .btn.ghost:hover { background: var(--panel); }
+  .btn.danger-ghost { color: var(--danger); border-color: transparent; background: transparent; }
+  .btn.danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger-soft); transform: none; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+  .btn.icon { width: 32px; height: 32px; padding: 0; border-radius: 9px; }
+  .btn:focus-visible, .input:focus-visible, .select:focus-visible, textarea:focus-visible {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring);
+  }
+  .btn .lbl { display: inline; }
+
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 30px 24px 72px; }
+
+  .kpis {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px; margin-bottom: 22px;
+  }
+  .kpi {
+    position: relative; overflow: hidden;
+    background: var(--panel); border: 1px solid var(--hairline); border-radius: 13px;
+    padding: 15px 16px 14px; box-shadow: var(--shadow-1);
+    transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+  }
+  .kpi::before { content: ""; position: absolute; inset: 0; background: var(--sheen); pointer-events: none; }
+  .kpi:hover { transform: translateY(-2px); border-color: var(--hairline-2); }
+  .kpi .k { color: var(--muted); font-size: 11.5px; letter-spacing: .05em; }
+  .kpi .v { font-size: 25px; font-weight: 680; margin-top: 6px; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .kpi .s { color: var(--muted); font-size: 11.5px; margin-top: 5px; }
+  .kpi.enter { animation: rise .5s cubic-bezier(.21,.68,.29,1) both; }
+  .kpi.enter:nth-child(2) { animation-delay: .04s; } .kpi.enter:nth-child(3) { animation-delay: .08s; }
+  .kpi.enter:nth-child(4) { animation-delay: .12s; } .kpi.enter:nth-child(5) { animation-delay: .16s; }
+  .kpi.enter:nth-child(6) { animation-delay: .2s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--hairline);
+    border-radius: 15px; box-shadow: var(--shadow-1); overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 15px 18px; border-bottom: 1px solid var(--hairline);
+  }
+  .panel-title { font-size: 13.5px; font-weight: 640; letter-spacing: .01em; display: flex; align-items: center; gap: 9px; }
+  .count {
+    font-size: 11px; font-weight: 600; color: var(--accent);
+    background: var(--accent-soft); border-radius: 999px; padding: 1px 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .panel-head .grow { flex: 1; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; padding: 14px 18px 0; }
+  .input, .select {
+    background: var(--panel-2); border: 1px solid var(--hairline);
+    border-radius: 9px; padding: 7px 11px; outline: none; min-width: 0;
+    transition: border-color .14s ease, box-shadow .14s ease, background .14s ease;
+  }
+  .input::placeholder { color: var(--muted); }
+  .input:hover, .select:hover { border-color: var(--hairline-2); }
+  .searchbox { position: relative; flex: 1; min-width: 220px; }
+  .searchbox svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+  .searchbox .input { width: 100%; padding-left: 33px; }
+  .kbd {
+    position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
+    font-size: 10.5px; color: var(--muted); border: 1px solid var(--hairline);
+    border-radius: 5px; padding: 0 5px; line-height: 17px; background: var(--panel);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    pointer-events: none;
+  }
+
+  .mem-list { display: flex; flex-direction: column; }
+  .mem {
+    padding: 15px 18px; border-bottom: 1px solid var(--hairline);
+    display: flex; gap: 14px; align-items: flex-start;
+    transition: background .13s ease;
+  }
   .mem:last-child { border-bottom: 0; }
+  .mem:hover { background: var(--chip-bg); }
   .mem .content { flex: 1; min-width: 0; }
-  .mem .text { white-space: pre-wrap; word-break: break-word; }
-  .mem .meta { color: var(--muted); font-size: 12px; margin-top: 8px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .mem .actions { display: flex; gap: 6px; }
-  .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
-  .drawer { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; z-index: 40; }
-  .drawer.open { display: block; }
-  .sheet { position: fixed; top: 0; right: 0; height: 100%; width: min(460px, 94vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -20px 0 50px rgba(0,0,0,.4); padding: 20px; overflow: auto; z-index: 50; transform: translateX(104%); transition: transform .22s ease; }
-  .drawer.open .sheet { transform: translateX(0); }
-  .sheet h3 { margin: 0 0 4px; font-size: 17px; }
-  .sheet p.hint { color: var(--muted); font-size: 12px; margin: 0 0 18px; }
+  .mem .text { white-space: pre-wrap; word-break: break-word; color: var(--text); font-size: 13.5px; }
+  .mem .meta {
+    color: var(--muted); font-size: 11.5px; margin-top: 9px;
+    display: flex; flex-wrap: wrap; gap: 7px 10px; align-items: center;
+  }
+  .mem .id { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; opacity: .55; }
+  .mem .actions { display: flex; gap: 6px; opacity: .35; transition: opacity .15s ease; }
+  .mem:hover .actions, .mem .actions:focus-within { opacity: 1; }
+  .empty {
+    padding: 56px 18px; text-align: center; color: var(--muted); font-size: 13px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .empty svg { opacity: .4; }
+  .empty.pulse { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+
+  .chip {
+    font-size: 10.5px; font-weight: 550; padding: 2px 8px; border-radius: 999px;
+    color: var(--chip-c); background: var(--chip-bg); letter-spacing: .02em;
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  .chip.global { color: var(--chip-global-c); background: var(--chip-global-bg); }
+  .chip.project { color: var(--chip-project-c); background: var(--chip-project-bg); }
+  .chip.agent { color: var(--chip-agent-c); background: var(--chip-agent-bg); }
+
+  .overlay {
+    position: fixed; inset: 0; background: var(--overlay); z-index: 40;
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .overlay.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: fixed; top: 0; right: 0; height: 100%; width: min(484px, 100vw);
+    background: var(--panel); border-left: 1px solid var(--hairline);
+    box-shadow: -24px 0 64px rgba(0,0,0,.4); z-index: 50;
+    transform: translateX(103%); transition: transform .3s cubic-bezier(.32,.72,0,1);
+    display: flex; flex-direction: column;
+  }
+  .overlay.open .sheet { transform: translateX(0); }
+  .sheet-head {
+    display: flex; align-items: center; gap: 10px; padding: 16px 20px;
+    border-bottom: 1px solid var(--hairline); flex: none;
+  }
+  .sheet-head h3 { margin: 0; font-size: 15px; font-weight: 640; letter-spacing: .01em; }
+  .sheet-body { padding: 18px 20px 34px; overflow-y: auto; flex: 1; }
+  .sheet .grow { flex: 1; }
+
+  .modal-wrap {
+    position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+    background: var(--overlay); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+    opacity: 0; pointer-events: none; transition: opacity .18s ease; padding: 18px;
+  }
+  .modal-wrap.open { opacity: 1; pointer-events: auto; }
+  .modal {
+    width: min(392px, 100%); background: var(--panel); border: 1px solid var(--hairline-2);
+    border-radius: 16px; box-shadow: var(--shadow-1); padding: 20px;
+    transform: translateY(8px) scale(.97); transition: transform .2s cubic-bezier(.32,.72,0,1);
+  }
+  .modal-wrap.open .modal { transform: none; }
+  .modal-title { font-size: 14.5px; font-weight: 640; display: flex; align-items: center; gap: 9px; }
+  .modal-title .mark { color: var(--accent); display: grid; place-items: center; }
+  .modal-hint { color: var(--muted); font-size: 12px; margin: 8px 0 14px; line-height: 1.55; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 16px; }
+
+  .section-title {
+    font-size: 11px; letter-spacing: .09em; color: var(--muted);
+    margin: 24px 0 11px; font-weight: 600; display: flex; align-items: center; gap: 8px;
+  }
+  .section-title::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+  .sheet .section-title:first-child { margin-top: 2px; }
   .field { margin-bottom: 13px; }
-  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 6px; font-weight: 530; }
   .field .input, .field .select { width: 100%; }
-  .help { display: block; color: var(--muted); font-size: 11px; line-height: 1.45; margin-top: 5px; }
-  .row { display: flex; gap: 10px; }
-  .row > * { flex: 1; }
-  .snippet-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-  .snippet-tabs button { background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: 5px 10px; cursor: pointer; font-size: 12px; }
-  .snippet-tabs button.active { color: var(--text); border-color: var(--accent); }
-  pre.code { background: #0a0c11; color: #d7e0f5; border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
-  @media (prefers-color-scheme: light) { pre.code { background: #0f172a; } }
-  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel-2); border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: .2s; z-index: 60; box-shadow: var(--shadow); }
-  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-  .toast.err { border-color: rgba(248,113,113,.5); color: var(--danger); }
-  .section-title { font-size: 12px; letter-spacing: .04em; color: var(--muted); margin: 22px 0 10px; }
-  .kv { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+  textarea.input { resize: vertical; line-height: 1.55; }
+  .help { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 5px; }
+  .row { display: flex; gap: 11px; }
+  .row > * { flex: 1; min-width: 0; }
+  .hint { color: var(--muted); font-size: 11.5px; margin: 0 0 4px; line-height: 1.55; }
+  .kv { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--hairline); font-size: 12.5px; }
   .kv:last-child { border-bottom: 0; }
   .kv span:first-child { color: var(--muted); }
-  .test-result { margin-top: 9px; font-size: 12px; color: var(--muted); min-height: 18px; word-break: break-word; }
-  .test-result.ok { color: var(--accent-2); }
+
+  .snippet-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .snippet-tabs button {
+    background: transparent; border: 1px solid var(--hairline); color: var(--muted);
+    border-radius: 999px; padding: 4px 12px; font-size: 11.5px; font-weight: 550;
+    transition: all .14s ease;
+  }
+  .snippet-tabs button:hover { color: var(--text-2); border-color: var(--hairline-2); }
+  .snippet-tabs button.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  pre.code {
+    margin: 0 0 10px; background: var(--code-bg); color: var(--code-text);
+    border: 1px solid var(--hairline); border-radius: 11px; padding: 13px 14px;
+    overflow: auto; max-height: 262px;
+    font: 11.5px/1.6 ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+    white-space: pre;
+  }
+  .test-result { margin-top: 10px; font-size: 12px; color: var(--muted); min-height: 18px; word-break: break-word; }
+  .test-result.ok { color: var(--ok); }
   .test-result.err { color: var(--danger); }
-  @media (max-width: 900px) { .grid { grid-template-columns: repeat(3, minmax(0,1fr)); } }
-  @media (max-width: 620px) { .grid { grid-template-columns: repeat(2, minmax(0,1fr)); } .mem { flex-direction: column; } }
+
+  .toast {
+    position: fixed; bottom: 26px; left: 50%; z-index: 70;
+    transform: translateX(-50%) translateY(14px) scale(.97);
+    background: var(--panel); border: 1px solid var(--hairline-2);
+    padding: 9px 16px; border-radius: 11px; opacity: 0; pointer-events: none;
+    transition: all .22s cubic-bezier(.21,.68,.29,1);
+    box-shadow: var(--shadow-1); font-size: 12.5px; display: flex; align-items: center; gap: 8px;
+    max-width: min(86vw, 480px);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  .toast.err { border-color: var(--danger); color: var(--danger); }
+
+  [data-theme="dark"] .icon-sun { display: none; }
+  [data-theme="light"] .icon-moon { display: none; }
+
+  @media (max-width: 960px) {
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .brand-sub { display: none; }
+  }
+  @media (max-width: 700px) {
+    .topbar-inner { padding: 0 14px; gap: 8px; height: 54px; }
+    .wrap { padding: 20px 14px 60px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    .kpi .v { font-size: 21px; }
+    .status #healthText { display: none; }
+    .btn .lbl { display: none; }
+    .btn { padding: 7px 10px; }
+    .mem { flex-direction: column; gap: 10px; }
+    .mem .actions { opacity: 1; justify-content: flex-end; }
+    .searchbox .kbd { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="logo"><span class="mark">◈</span> tiermem <small>单文件长期记忆</small></div>
-    <span id="healthDot" class="dot" title="服务状态"></span>
-    <span id="healthText" style="color:var(--muted);font-size:12px">连接中…</span>
-    <div class="grow"></div>
-    <button class="btn" id="btnRefresh">刷新</button>
-    <button class="btn" id="btnDownload">下载数据库</button>
-    <button class="btn primary" id="btnSettings">设置</button>
-  </header>
-
-  <div class="grid" id="stats"></div>
-
-  <div class="main">
-    <div class="panel">
-      <div class="head">
-        <h2>记忆列表</h2>
-        <div class="grow"></div>
-        <button class="btn primary sm" id="btnAdd">+ 新增</button>
-      </div>
-      <div class="body">
-        <div class="toolbar">
-          <input class="input grow" id="q" placeholder="搜索内容或标签…" />
-          <select class="select" id="scope">
-            <option value="agent">智能体（全部可见）</option>
-            <option value="project">项目</option>
-            <option value="global">全局</option>
-          </select>
-          <input class="input" id="project" placeholder="项目" style="width:130px" />
-          <input class="input" id="agent" placeholder="智能体" style="width:130px" />
-          <button class="btn" id="btnSearch">搜索</button>
-        </div>
-      </div>
-      <div class="list" id="memList"><div class="empty">加载中…</div></div>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6l8.2 4.6L12 11.8 3.8 7.2z"/><path d="M4.4 12.1l7.6 4.3 7.6-4.3v2.3L12 18.7l-7.6-4.3z" opacity=".62"/><path d="M4.4 16.6l7.6 4.3 7.6-4.3v2.3L12 23.2l-7.6-4.3z" opacity=".34"/></svg>
+      </span>
+      <span class="brand-name">tiermem</span>
+      <span class="brand-sub">单文件长期记忆 · 控制台</span>
     </div>
+    <span class="status"><span class="dot" id="healthDot"></span><span id="healthText">连接中…</span></span>
+    <div class="grow"></div>
+    <button class="btn ghost icon" id="btnTheme" title="切换浅色 / 深色主题" aria-label="切换主题">
+      <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3L19 19M19 5l-1.7 1.7M6.7 17.3L5 19"/></svg>
+    </button>
+    <button class="btn ghost" id="btnAuth" title="配置访问令牌">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg>
+      <span class="lbl">令牌</span>
+    </button>
+    <button class="btn ghost" id="btnRefresh" title="刷新数据">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 1 0-2.3 6.3"/><path d="M20 4.5v5h-5"/></svg>
+      <span class="lbl">刷新</span>
+    </button>
+    <button class="btn ghost" id="btnDownload" title="一键备份并下载数据库">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></svg>
+      <span class="lbl">下载数据库</span>
+    </button>
+    <button class="btn primary" id="btnSettings">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09A1.7 1.7 0 0 0 10 4.6V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>
+      <span class="lbl">设置</span>
+    </button>
   </div>
+</header>
+
+<main class="wrap">
+  <section class="kpis" id="stats" aria-label="概览指标"></section>
+
+  <section class="panel" aria-label="记忆列表">
+    <div class="panel-head">
+      <div class="panel-title">记忆列表 <span class="count" id="memCount" hidden></span></div>
+      <div class="grow"></div>
+      <button class="btn primary sm" id="btnAdd">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        新增记忆
+      </button>
+    </div>
+    <div class="toolbar">
+      <div class="searchbox">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+        <input class="input" id="q" placeholder="搜索内容或标签…" />
+        <span class="kbd">/</span>
+      </div>
+      <select class="select" id="scope" title="作用域">
+        <option value="agent">智能体（全部可见）</option>
+        <option value="project">项目</option>
+        <option value="global">全局</option>
+      </select>
+      <input class="input" id="project" placeholder="项目" style="width:128px" />
+      <input class="input" id="agent" placeholder="智能体" style="width:128px" />
+      <button class="btn" id="btnSearch">搜索</button>
+    </div>
+    <div class="mem-list" id="memList">
+      <div class="empty pulse">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6l8.2 4.6L12 11.8 3.8 7.2z"/><path d="M4.4 12.1l7.6 4.3 7.6-4.3v2.3L12 18.7l-7.6-4.3z" opacity=".62"/><path d="M4.4 16.6l7.6 4.3 7.6-4.3v2.3L12 23.2l-7.6-4.3z" opacity=".34"/></svg>
+        正在加载…
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="overlay" id="drawer">
+  <aside class="sheet" role="dialog" aria-modal="true">
+    <div class="sheet-head">
+      <h3 id="sheetTitle">设置</h3>
+      <div class="grow"></div>
+      <button class="btn ghost icon" id="btnCloseDrawer" title="关闭" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+
+      <div id="settingsPane">
+        <p class="hint">修改会保存到本机的 <code>data/settings.json</code>（不会提交到仓库）。环境变量在启动时仍然优先。</p>
+
+        <div class="section-title">Embedding 语义检索（可选）</div>
+        <div class="field">
+          <label for="cfgBase">Embedding 服务地址（Base URL）</label>
+          <input class="input" id="cfgBase" placeholder="例如 https://api-inference.modelscope.cn/v1" />
+          <span class="help">OpenAI 兼容接口地址；留空则只使用本地关键词检索（FTS5）。</span>
+        </div>
+        <div class="field">
+          <label for="cfgModel">模型名称（Model）</label>
+          <input class="input" id="cfgModel" placeholder="例如 BAAI/bge-m3" />
+          <span class="help">填写服务商提供的向量模型名；不确定时保留默认值。</span>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="cfgDim">向量维度（Dimension）</label>
+            <input class="input" id="cfgDim" type="number" min="0" />
+            <span class="help">一般填 1024；保存后以接口实际返回为准。</span>
+          </div>
+          <div class="field">
+            <label for="cfgKey">API Key</label>
+            <input class="input" id="cfgKey" type="password" placeholder="留空表示不修改" autocomplete="off" />
+            <span class="help">只保存在本机设置文件中；留空不会覆盖已保存的密钥。</span>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="cfgTimeout">请求超时（秒）</label>
+            <input class="input" id="cfgTimeout" type="number" min="1" step="1" />
+            <span class="help">连接 Embedding 服务的最长等待时间，默认 20 秒。</span>
+          </div>
+          <div class="field">
+            <label for="cfgHalf">记忆衰减半衰期（天）</label>
+            <input class="input" id="cfgHalf" type="number" min="1" step="1" />
+            <span class="help">数值越大旧记忆保留越久；默认 30 天。</span>
+          </div>
+        </div>
+        <button class="btn" id="btnTestEmbed">测试 Embedding 连通</button>
+        <div class="test-result" id="embedTestResult"></div>
+        <div style="height:12px"></div>
+
+        <div class="section-title">记忆默认值</div>
+        <div class="row">
+          <div class="field">
+            <label for="cfgScope">默认作用域（Scope）</label>
+            <select class="select" id="cfgScope">
+              <option value="agent">智能体</option>
+              <option value="project">项目</option>
+              <option value="global">全局</option>
+            </select>
+            <span class="help">新记忆默认归属范围：智能体最私密，全局同租户共享。</span>
+          </div>
+          <div class="field">
+            <label for="cfgProject">默认项目</label>
+            <input class="input" id="cfgProject" />
+            <span class="help">不指定项目时使用的项目名。</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cfgAgent">默认智能体</label>
+          <input class="input" id="cfgAgent" />
+          <span class="help">不指定智能体时使用的名称。</span>
+        </div>
+        <button class="btn primary" id="btnSaveCfg">保存设置</button>
+
+        <div class="section-title">远程访问</div>
+        <div class="field">
+          <label for="cfgToken">访问令牌（Bearer Token）</label>
+          <input class="input" id="cfgToken" type="password" placeholder="本机访问可留空" autocomplete="off" />
+          <span class="help">只保存在当前浏览器；页面提示 401 时请填写服务端配置的令牌。</span>
+        </div>
+        <button class="btn" id="btnSaveToken">使用令牌</button>
+        <div class="kv"><span>当前鉴权方式</span><span id="authMode">—</span></div>
+
+        <div class="section-title">客户端 MCP 配置</div>
+        <p class="hint" style="margin-bottom:10px">选择你使用的客户端，复制下方配置到它的 MCP 设置中即可接入。</p>
+        <div class="snippet-tabs" id="snipTabs"></div>
+        <pre class="code" id="snippet"></pre>
+        <button class="btn" id="btnCopySnip">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg>
+          复制配置
+        </button>
+      </div>
+
+      <div id="addPane" style="display:none">
+        <p class="hint">记录一条长期有效的事实。作用域决定哪些调用方可以检索到它。</p>
+        <div class="field">
+          <label for="addText">记忆内容</label>
+          <textarea class="input" id="addText" rows="5" placeholder="例如：生产环境 tiermem 监听 172.17.0.1:8081"></textarea>
+          <span class="help">请写稳定、可复用的事实，避免寒暄、临时日志和明文密钥。</span>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="addScope">作用域</label>
+            <select class="select" id="addScope">
+              <option value="agent">智能体</option>
+              <option value="project">项目</option>
+              <option value="global">全局</option>
+            </select>
+            <span class="help">智能体：仅本项目当前智能体；项目：同项目共享；全局：同租户共享。</span>
+          </div>
+          <div class="field">
+            <label for="addProject">项目</label>
+            <input class="input" id="addProject" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="addAgent">智能体</label>
+            <input class="input" id="addAgent" />
+          </div>
+          <div class="field">
+            <label for="addTags">标签（英文逗号分隔）</label>
+            <input class="input" id="addTags" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="addDedupeKey">去重键（可选）</label>
+          <input class="input" id="addDedupeKey" placeholder="例如 tiermem.port" />
+          <span class="help">相同作用域下使用同一个去重键会覆盖旧记录，适合端口、路径等会变化的事实。</span>
+        </div>
+        <div class="field">
+          <label for="addRelated">关联记忆 ID（可选）</label>
+          <input class="input" id="addRelated" placeholder="id1, id2" />
+        </div>
+        <button class="btn primary" id="btnSaveMem">保存记忆</button>
+      </div>
+
+    </div>
+  </aside>
 </div>
 
-<div class="drawer" id="drawer">
-  <div class="sheet">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-      <h3 id="sheetTitle">设置</h3>
-      <div style="flex:1"></div>
-      <button class="btn sm" id="btnCloseDrawer">关闭</button>
+<div class="modal-wrap" id="authModal">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-title">
+      <span class="mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg></span>
+      访问鉴权
     </div>
-
-    <div id="settingsPane">
-      <p class="hint">修改会保存到本机的 <code>data/settings.json</code>（不会提交到仓库）。环境变量在启动时仍然优先。</p>
-
-      <div class="section-title">Embedding 语义检索（可选）</div>
-      <div class="field">
-        <label for="cfgBase">Embedding 服务地址（Base URL）</label>
-        <input class="input" id="cfgBase" placeholder="例如 https://api-inference.modelscope.cn/v1" />
-        <span class="help">OpenAI 兼容接口地址；留空则只使用本地关键词检索（FTS5）。</span>
-      </div>
-      <div class="field">
-        <label for="cfgModel">模型名称（Model）</label>
-        <input class="input" id="cfgModel" placeholder="例如 BAAI/bge-m3" />
-        <span class="help">填写服务商提供的向量模型名；不确定时保留默认值。</span>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label for="cfgDim">向量维度（Dimension）</label>
-          <input class="input" id="cfgDim" type="number" min="0" />
-          <span class="help">一般填 1024；保存后以接口实际返回为准。</span>
-        </div>
-        <div class="field">
-          <label for="cfgKey">API Key</label>
-          <input class="input" id="cfgKey" type="password" placeholder="留空表示不修改" />
-          <span class="help">只保存在本机设置文件中；留空不会覆盖已保存的密钥。</span>
-        </div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label for="cfgTimeout">请求超时（秒）</label>
-          <input class="input" id="cfgTimeout" type="number" min="1" step="1" />
-          <span class="help">连接 Embedding 服务的最长等待时间，默认 20 秒。</span>
-        </div>
-        <div class="field">
-          <label for="cfgHalf">记忆衰减半衰期（天）</label>
-          <input class="input" id="cfgHalf" type="number" min="1" step="1" />
-          <span class="help">数值越大旧记忆保留越久；默认 30 天。</span>
-        </div>
-      </div>
-      <button class="btn" id="btnTestEmbed">测试 Embedding 连通</button>
-      <div class="test-result" id="embedTestResult"></div>
-      <div style="height:12px"></div>
-
-      <div class="section-title">记忆默认值</div>
-      <div class="row">
-        <div class="field">
-          <label for="cfgScope">默认作用域（Scope）</label>
-          <select class="select" id="cfgScope">
-            <option value="agent">智能体</option>
-            <option value="project">项目</option>
-            <option value="global">全局</option>
-          </select>
-          <span class="help">新记忆默认归属范围：智能体最私密，全局同租户共享。</span>
-        </div>
-        <div class="field">
-          <label for="cfgProject">默认项目</label>
-          <input class="input" id="cfgProject" />
-          <span class="help">不指定项目时使用的项目名。</span>
-        </div>
-      </div>
-      <div class="field">
-        <label for="cfgAgent">默认智能体</label>
-        <input class="input" id="cfgAgent" />
-        <span class="help">不指定智能体时使用的名称。</span>
-      </div>
-      <button class="btn primary" id="btnSaveCfg">保存设置</button>
-
-      <div class="section-title">远程访问</div>
-      <div class="field">
-        <label for="cfgToken">访问令牌（Bearer Token）</label>
-        <input class="input" id="cfgToken" type="password" placeholder="本机访问可留空" />
-        <span class="help">只保存在当前浏览器；页面提示 401 时请填写服务端配置的令牌。</span>
-      </div>
-      <button class="btn" id="btnSaveToken">使用令牌</button>
-      <div class="kv"><span>当前鉴权方式</span><span id="authMode">—</span></div>
-
-      <div class="section-title">客户端 MCP 配置</div>
-      <p class="hint" style="margin-bottom:8px">选择你使用的客户端，复制下方配置到它的 MCP 设置中即可接入。</p>
-      <div class="snippet-tabs" id="snipTabs"></div>
-      <pre class="code" id="snippet"></pre>
-      <button class="btn" id="btnCopySnip">复制配置</button>
+    <p class="modal-hint" id="authHint">远程访问需要 Bearer 令牌。请填写服务端 TIERMEM_TOKENS 中配置的令牌，保存后仅存放在当前浏览器。</p>
+    <div class="field">
+      <label for="modalToken">访问令牌（Bearer Token）</label>
+      <input class="input" id="modalToken" type="password" placeholder="粘贴服务端配置的令牌" autocomplete="off" />
     </div>
-
-    <div id="addPane" style="display:none">
-      <p class="hint">记录一条长期有效的事实。作用域决定哪些调用方可以检索到它。</p>
-      <div class="field">
-        <label for="addText">记忆内容</label>
-        <textarea class="input" id="addText" rows="5" style="width:100%;resize:vertical" placeholder="例如：生产环境 tiermem 监听 172.17.0.1:8081"></textarea>
-        <span class="help">请写稳定、可复用的事实，避免寒暄、临时日志和明文密钥。</span>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label for="addScope">作用域</label>
-          <select class="select" id="addScope">
-            <option value="agent">智能体</option>
-            <option value="project">项目</option>
-            <option value="global">全局</option>
-          </select>
-          <span class="help">智能体：仅本项目当前智能体；项目：同项目共享；全局：同租户共享。</span>
-        </div>
-        <div class="field">
-          <label for="addProject">项目</label>
-          <input class="input" id="addProject" />
-        </div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <label for="addAgent">智能体</label>
-          <input class="input" id="addAgent" />
-        </div>
-        <div class="field">
-          <label for="addTags">标签（英文逗号分隔）</label>
-          <input class="input" id="addTags" />
-        </div>
-      </div>
-      <div class="field">
-        <label for="addDedupeKey">去重键（可选）</label>
-        <input class="input" id="addDedupeKey" placeholder="例如 tiermem.port" />
-        <span class="help">相同作用域下使用同一个去重键会覆盖旧记录，适合端口、路径等会变化的事实。</span>
-      </div>
-      <div class="field">
-        <label for="addRelated">关联记忆 ID（可选）</label>
-        <input class="input" id="addRelated" placeholder="id1, id2" />
-      </div>
-      <button class="btn primary" id="btnSaveMem">保存记忆</button>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnAuthCancel">取消</button>
+      <button class="btn primary" id="btnAuthSave">保存并重试</button>
     </div>
   </div>
 </div>
@@ -283,9 +592,19 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const TOKEN_KEY = "tiermem.token";
+  const THEME_KEY = "tiermem.theme";
   let token = localStorage.getItem(TOKEN_KEY) || "";
   let status = null;
   let snipTab = "Antigravity";
+  let authPromptLive = false;
+
+  function applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+  }
+  $("btnTheme").addEventListener("click", () => {
+    applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  });
 
   function headers(extra) {
     const h = Object.assign({ "Accept": "application/json" }, extra || {});
@@ -299,10 +618,24 @@
     clearTimeout(el._t);
     el._t = setTimeout(() => { el.className = "toast"; }, 2600);
   }
+  function openAuthModal(hint) {
+    authPromptLive = true;
+    $("authHint").textContent = hint || "远程访问需要 Bearer 令牌。请填写服务端 TIERMEM_TOKENS 中配置的令牌，保存后仅存放在当前浏览器。";
+    $("modalToken").value = token || "";
+    $("authModal").classList.add("open");
+    setTimeout(() => $("modalToken").focus(), 60);
+  }
+  function closeAuthModal() {
+    authPromptLive = false;
+    $("authModal").classList.remove("open");
+  }
   async function api(path, opts) {
     const res = await fetch(path, Object.assign({ headers: headers() }, opts || {}));
     let data = null;
     try { data = await res.json(); } catch (_) {}
+    if (res.status === 401 && !authPromptLive) {
+      openAuthModal((data && data.message) ? "接口返回 401：" + data.message + "。请填写有效令牌后重试。" : "接口返回 401，请填写有效令牌后重试。");
+    }
     if (!res.ok) throw new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
     return data;
   }
@@ -318,6 +651,22 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const scopeLabel = (s) => ({ global: "全局", project: "项目", agent: "智能体" }[s] || s);
 
+  function countUp(el, target) {
+    const start = performance.now();
+    const dur = 420;
+    const isKB = typeof target === "string" && target.endsWith(" KB");
+    const raw = isKB ? parseFloat(target) : target;
+    function frame(now) {
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      if (isKB) el.textContent = (raw * eased).toFixed(1) + " KB";
+      else el.textContent = fmt(Math.round((raw || 0) * eased));
+      if (p < 1) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  let statsAnimated = false;
   function renderStats(s) {
     const st = s.stats || {};
     const cards = [
@@ -329,14 +678,27 @@
       ["数据库大小", ((st.db_size || 0) / 1024).toFixed(1) + " KB", st.fts5 ? "FTS5 已启用" : "FTS5 未启用"],
     ];
     $("stats").innerHTML = cards.map(([k, v, sub]) =>
-      `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`
+      `<div class="kpi${statsAnimated ? "" : " enter"}"><div class="k">${k}</div><div class="v" data-v="${esc(v)}">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`
     ).join("");
+    if (!statsAnimated) {
+      statsAnimated = true;
+      $("stats").querySelectorAll(".kpi .v").forEach((el) => {
+        const v = el.dataset.v;
+        if (v.indexOf("KB") === -1 && /^\d[\d,]*$/.test(v)) countUp(el, parseInt(v.replace(/,/g, ""), 10));
+      });
+    }
   }
 
   function renderList(data) {
     const items = data.items || [];
+    const badge = $("memCount");
+    if (data.total != null) { badge.textContent = fmt(data.total) + " 条"; badge.hidden = false; }
+    else badge.hidden = true;
     if (!items.length) {
-      $("memList").innerHTML = `<div class="empty">还没有记忆，点击右上角“新增”开始记录。</div>`;
+      $("memList").innerHTML = `<div class="empty">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6l8.2 4.6L12 11.8 3.8 7.2z"/><path d="M4.4 12.1l7.6 4.3 7.6-4.3v2.3L12 18.7l-7.6-4.3z" opacity=".62"/><path d="M4.4 16.6l7.6 4.3 7.6-4.3v2.3L12 23.2l-7.6-4.3z" opacity=".34"/></svg>
+        ${data.query ? "没有匹配的记忆，换个关键词试试。" : "还没有记忆，点击右上角“新增记忆”开始记录。"}
+      </div>`;
       return;
     }
     $("memList").innerHTML = items.map((m) => `
@@ -350,10 +712,13 @@
             ${(m.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
             ${m.has_embedding ? `<span class="chip">向量</span>` : ""}
             ${m.dedupe_key ? `<span class="chip">去重键 ${esc(m.dedupe_key)}</span>` : ""}
-            <span style="opacity:.6">${esc(m.id)}</span>
+            <span class="id">${esc(m.id)}</span>
           </div>
         </div>
-        <div class="actions"><button class="btn sm danger" data-del="${esc(m.id)}">删除</button></div>
+        <div class="actions"><button class="btn sm danger-ghost" data-del="${esc(m.id)}" title="删除这条记忆">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7M6.5 7l.8 12.2A1.8 1.8 0 0 0 9.1 21h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
+          <span class="lbl">删除</span>
+        </button></div>
       </div>`).join("");
     $("memList").querySelectorAll("[data-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -399,7 +764,6 @@
     catch (e) { toast(e.message, true); }
   }
 
-  // ---------------------------------------------------------------- 设置
   const SNIPPETS = {
     Antigravity: (base) => JSON.stringify({
       mcpServers: { tiermem: { type: "streamable-http", url: base + "/mcp", headers: { Authorization: "Bearer ${TIERMEM_TOKEN}" } } }
@@ -424,6 +788,20 @@
     );
     $("snippet").textContent = SNIPPETS[snipTab](baseUrl());
   }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (_) { return false; }
+  }
+
   function openDrawer(which) {
     $("drawer").classList.add("open");
     const settings = which === "settings";
@@ -440,7 +818,7 @@
       $("addProject").value = status ? status.identity.project_id : "";
       $("addAgent").value = status ? status.identity.agent_id : "";
     }
-    setTimeout(() => (settings ? $("cfgBase") : $("addText")).focus(), 60);
+    setTimeout(() => (settings ? $("cfgBase") : $("addText")).focus(), 80);
   }
   function closeDrawer() { $("drawer").classList.remove("open"); }
 
@@ -462,10 +840,20 @@
     } catch (e) { toast(e.message, true); }
   }
 
-  // ----------------------------------------------------------------- 事件
+  function saveToken(value) {
+    token = String(value || "").trim();
+    if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
+    toast("令牌已保存，正在刷新…");
+    refreshAll();
+  }
+
   $("btnRefresh").addEventListener("click", refreshAll);
+  $("btnAuth").addEventListener("click", () => openAuthModal());
+  $("btnAuthCancel").addEventListener("click", closeAuthModal);
+  $("btnAuthSave").addEventListener("click", () => { closeAuthModal(); saveToken($("modalToken").value); });
+  $("authModal").addEventListener("click", (e) => { if (e.target === $("authModal")) closeAuthModal(); });
+  $("modalToken").addEventListener("keydown", (e) => { if (e.key === "Enter") { closeAuthModal(); saveToken($("modalToken").value); } });
   $("btnDownload").addEventListener("click", () => {
-    // 带鉴权头请求后用 Blob 保存，远程访问同样可用。
     fetch("/api/backup", { headers: headers() }).then(async (r) => {
       if (!r.ok) throw new Error("请求失败（HTTP " + r.status + "）");
       const blob = await r.blob();
@@ -482,6 +870,17 @@
   $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer")) closeDrawer(); });
   $("btnSearch").addEventListener("click", () => refreshList().catch((e) => toast(e.message, true)));
   $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") refreshList().catch((err) => toast(err.message, true)); });
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    const typing = tag === "input" || tag === "select" || tag === "textarea";
+    if (e.key === "Escape") {
+      if ($("authModal").classList.contains("open")) closeAuthModal();
+      else closeDrawer();
+    } else if (e.key === "/" && !typing) {
+      e.preventDefault();
+      $("q").focus();
+    }
+  });
 
   $("btnTestEmbed").addEventListener("click", async () => {
     const out = $("embedTestResult");
@@ -531,15 +930,10 @@
       fillConfig();
     } catch (e) { toast(e.message, true); }
   });
-  $("btnSaveToken").addEventListener("click", () => {
-    token = $("cfgToken").value.trim();
-    if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
-    toast("令牌已保存，正在刷新…");
-    refreshAll();
-  });
+  $("btnSaveToken").addEventListener("click", () => saveToken($("cfgToken").value));
   $("btnCopySnip").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText($("snippet").textContent); toast("已复制"); }
-    catch (_) { toast("复制失败，请手动选择复制", true); }
+    const ok = await copyText($("snippet").textContent);
+    if (ok) toast("已复制"); else toast("复制失败，请手动选择复制", true);
   });
   $("btnSaveMem").addEventListener("click", async () => {
     const text = $("addText").value.trim();
@@ -561,7 +955,6 @@
       await refreshAll();
     } catch (e) { toast(e.message, true); }
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 
   renderSnippet();
   refreshAll();
