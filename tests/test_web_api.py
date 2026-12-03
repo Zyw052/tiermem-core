@@ -98,3 +98,19 @@ async def test_config_get_and_set(local_client, config):
 
         # reset embedding so later tests in this app stay lexical
         await c.post("/api/config", json={"embedding": {"base_url": ""}})
+
+
+async def test_ui_does_not_override_basic_auth_with_bearer(local_client):
+    """Regression: /api/* fetch must not send Bearer unless explicitly in token mode.
+
+    nginx protects the console with HTTP Basic Auth; a stray
+    ``Authorization: Bearer ...`` header overrides the browser's Basic
+    credentials and makes auth_basic answer 401 in a loop.
+    """
+    async with local_client() as c:
+        body = (await c.get("/")).text
+    assert 'credentials: "same-origin"' in body
+    assert 'authMode === "bearer" && token' in body
+    assert 'if (token) h["Authorization"]' not in body
+    assert "async function detectAuth()" in body
+    assert 'localStorage.removeItem(TOKEN_KEY)' in body

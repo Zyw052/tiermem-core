@@ -653,6 +653,7 @@
   const TOKEN_KEY = "tiermem.token";
   const THEME_KEY = "tiermem.theme";
   let token = localStorage.getItem(TOKEN_KEY) || "";
+  let authMode = "basic"; // "basic" (nginx Basic Auth) | "bearer" (explicit token)
   let status = null;
   let snipTab = "Antigravity";
   let authPromptLive = false;
@@ -667,7 +668,10 @@
 
   function headers(extra) {
     const h = Object.assign({ "Accept": "application/json" }, extra || {});
-    if (token) h["Authorization"] = "Bearer " + token;
+    // Never send Bearer while the console is protected by nginx Basic Auth:
+    // an explicit Authorization header would override the browser's Basic
+    // credentials and make auth_basic answer 401, re-triggering the dialog.
+    if (authMode === "bearer" && token) h["Authorization"] = "Bearer " + token;
     return h;
   }
   function toast(msg, isErr) {
@@ -689,14 +693,56 @@
     $("authModal").classList.remove("open");
   }
   async function api(path, opts) {
-    const res = await fetch(path, Object.assign({ headers: headers() }, opts || {}));
+    const o = Object.assign({ credentials: "same-origin" }, opts || {});
+    o.headers = headers(o.headers);
+    const res = await fetch(path, o);
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (res.status === 401 && !authPromptLive && String(path).indexOf("/api/status") === 0) {
+    if (res.status === 401 && authMode === "bearer" && !authPromptLive && String(path).indexOf("/api/status") === 0) {
       openAuthModal((data && data.message) ? "接口返回 401：" + data.message + "。请填写有效令牌后重试。" : "接口返回 401，请填写有效令牌后重试。");
     }
     if (!res.ok) throw new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
     return data;
+  }
+  async function detectAuth() {
+    // Probe the same-origin API without any Authorization header first. If the
+    // browser already holds Basic Auth credentials (or the backend trusts
+    // localhost) this succeeds, so we must NOT attach a stale Bearer token.
+    let probe;
+    try {
+      probe = await fetch("/api/status", {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Accept": "application/json" },
+      });
+    } catch (_) {
+      authMode = token ? "bearer" : "basic";
+      return;
+    }
+    if (probe.ok) {
+      authMode = "basic";
+      if (token) {
+        token = "";
+        try { localStorage.removeItem(TOKEN_KEY); } catch (_) {}
+      }
+      return;
+    }
+    if (probe.status === 401) {
+      authMode = "bearer";
+      if (!token) return;
+      // Validate the stored token; drop it if it is stale so the modal can ask
+      // for a fresh one instead of looping on 401.
+      try {
+        const check = await fetch("/api/status", {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Accept": "application/json", "Authorization": "Bearer " + token },
+        });
+        if (check.ok) return;
+      } catch (_) {}
+      token = "";
+      try { localStorage.removeItem(TOKEN_KEY); } catch (_) {}
+    }
   }
   const fmt = (n) => (n || 0).toLocaleString();
   const ago = (ts) => {
@@ -923,7 +969,12 @@
 
   function saveToken(value) {
     token = String(value || "").trim();
-    if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      authMode = "bearer";
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
     toast("令牌已保存，正在刷新…");
     refreshAll();
   }
@@ -935,7 +986,7 @@
   $("authModal").addEventListener("click", (e) => { if (e.target === $("authModal")) closeAuthModal(); });
   $("modalToken").addEventListener("keydown", (e) => { if (e.key === "Enter") { closeAuthModal(); saveToken($("modalToken").value); } });
   $("btnDownload").addEventListener("click", () => {
-    fetch("/api/backup", { headers: headers() }).then(async (r) => {
+    fetch("/api/backup", { credentials: "same-origin", headers: headers() }).then(async (r) => {
       if (!r.ok) throw new Error("请求失败（HTTP " + r.status + "）");
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
@@ -1093,6 +1144,7 @@
   renderSnippet();
   (async function boot() {
     try {
+      await detectAuth();
       await refreshStatus();
       await refreshList();
       await refreshBufferStatus();
