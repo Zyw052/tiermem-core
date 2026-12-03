@@ -23,6 +23,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -123,6 +124,20 @@ def _valid_scope(scope: str) -> str:
     return value
 
 
+def _normalize_dedupe(text: str) -> str:
+    """Normalize whitespace and trailing punctuation for duplicate detection."""
+    value = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    return value.strip("。.!?！？;；,，、· ")
+
+
+def _near_exact(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 12:
+        return False
+    return SequenceMatcher(None, left, right).ratio() >= 0.96
+
+
 class MemoryEngine:
     def __init__(self, db_path: str | Path, *, half_life_days: float = 30.0) -> None:
         self.db_path = Path(db_path)
@@ -182,6 +197,17 @@ class MemoryEngine:
                     ON kg_edges(tenant_id, project_id, dst_id);
                 """
             )
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(memory)").fetchall()
+            }
+            if "dedupe_key" not in columns:
+                conn.execute(
+                    "ALTER TABLE memory ADD COLUMN dedupe_key TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_dedupe "
+                "ON memory(tenant_id, project_id, agent_id, scope, dedupe_key)"
+            )
             try:
                 conn.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts "
@@ -229,6 +255,7 @@ class MemoryEngine:
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
             "has_embedding": bool(row["embedding"]),
+            "dedupe_key": row["dedupe_key"] if "dedupe_key" in row.keys() else "",
         }
         if score is not None:
             item["score"] = round(float(score), 6)
@@ -248,12 +275,60 @@ class MemoryEngine:
         meta: dict[str, Any] | None = None,
         embedding: Sequence[float] | None = None,
         related_to: Any = None,
+        dedupe_key: str = "",
+        dedupe: bool = False,
     ) -> str:
+        """Insert a memory and return its id.
+
+        ``dedupe`` defaults to False here to preserve append-only callers; the
+        MCP/HTTP ``remember`` paths opt in to anti-rot upsert behaviour.
+        """
+        outcome = self.remember(
+            tenant_id=tenant_id,
+            project_id=project_id,
+            agent_id=agent_id,
+            scope=scope,
+            text=text,
+            user_id=user_id,
+            tags=tags,
+            meta=meta,
+            embedding=embedding,
+            related_to=related_to,
+            dedupe_key=dedupe_key,
+            dedupe=dedupe,
+        )
+        return outcome["id"]
+
+    def remember(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str = "",
+        agent_id: str = "",
+        scope: str = "agent",
+        text: str,
+        user_id: str = "",
+        tags: Any = None,
+        meta: dict[str, Any] | None = None,
+        embedding: Sequence[float] | None = None,
+        related_to: Any = None,
+        dedupe_key: str = "",
+        dedupe: bool = True,
+    ) -> dict[str, Any]:
+        """Insert or upsert one memory, returning ``{id, action, ...}``.
+
+        Dedupe order (same tenant/project/agent/scope only):
+          1. exact ``dedupe_key`` match;
+          2. identical content hash;
+          3. near-exact normalized content (whitespace/punctuation/tiny drift).
+        An upsert refreshes text, tags, meta, embedding and timestamps in place
+        so repeated writes never bloat the database.
+        """
         content = str(text or "").strip()
         if not content:
             raise ValueError("text must not be empty")
         scope = _valid_scope(scope)
-        record_id = uuid.uuid4().hex
+        key = str(dedupe_key or "").strip()[:200]
         now = time.time()
         tags_csv = _tags_csv(tags)
         tokens = tokenize_text(content + " " + tags_csv.replace(",", " "))
@@ -261,10 +336,72 @@ class MemoryEngine:
         blob = pack_vector(vector) if vector else None
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
         with self._lock, self._conn:
+            existing = (
+                self._find_duplicate(
+                    tenant_id=tenant_id,
+                    project_id=project_id,
+                    agent_id=agent_id,
+                    scope=scope,
+                    content=content,
+                    digest=digest,
+                    dedupe_key=key,
+                )
+                if dedupe
+                else None
+            )
+            if existing is not None:
+                rowid = int(existing["rowid"])
+                record_id = existing["id"]
+                old_norm = _normalize_dedupe(existing["text"])
+                new_norm = _normalize_dedupe(content)
+                if vector:
+                    new_blob: bytes | None = pack_vector(vector)
+                    new_dim = len(vector)
+                elif new_norm == old_norm:
+                    new_blob = existing["embedding"]
+                    new_dim = int(existing["embedding_dim"] or 0)
+                else:
+                    new_blob = None
+                    new_dim = 0
+                stored_key = key or str(existing["dedupe_key"] or "")
+                self._conn.execute(
+                    "UPDATE memory SET text=?, tags=?, meta_json=?, embedding=?,"
+                    " embedding_dim=?, hash=?, dedupe_key=?, created_at=?, updated_at=?"
+                    " WHERE rowid=?",
+                    (
+                        content,
+                        tags_csv,
+                        json.dumps(meta or {}, ensure_ascii=False),
+                        new_blob,
+                        new_dim,
+                        digest,
+                        stored_key,
+                        now,
+                        now,
+                        rowid,
+                    ),
+                )
+                if self._fts:
+                    self._conn.execute("DELETE FROM memory_fts WHERE rowid=?", (rowid,))
+                    if tokens:
+                        self._conn.execute(
+                            "INSERT INTO memory_fts(rowid, tokens) VALUES(?,?)",
+                            (rowid, tokens),
+                        )
+                self._link_related(tenant_id, project_id, record_id, related_to, now)
+                return {
+                    "id": record_id,
+                    "action": "updated",
+                    "scope": scope,
+                    "dedupe_key": stored_key,
+                    "embedded": bool(new_dim),
+                }
+
+            record_id = uuid.uuid4().hex
             cursor = self._conn.execute(
                 "INSERT INTO memory(id, tenant_id, project_id, agent_id, scope, user_id,"
-                " text, tags, meta_json, embedding, embedding_dim, hash, created_at,"
-                " updated_at, deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                " text, tags, meta_json, embedding, embedding_dim, hash, dedupe_key,"
+                " created_at, updated_at, deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
                 (
                     record_id,
                     tenant_id,
@@ -278,6 +415,7 @@ class MemoryEngine:
                     blob,
                     len(vector),
                     digest,
+                    key,
                     now,
                     now,
                 ),
@@ -287,11 +425,79 @@ class MemoryEngine:
                 self._conn.execute(
                     "INSERT INTO memory_fts(rowid, tokens) VALUES(?,?)", (rowid, tokens)
                 )
-            for dst in self._related_ids(related_to):
-                if dst and dst != record_id:
-                    self._add_edge(tenant_id, project_id, record_id, dst, "related", 1.0, now)
-                    self._add_edge(tenant_id, project_id, dst, record_id, "related", 1.0, now)
-        return record_id
+            self._link_related(tenant_id, project_id, record_id, related_to, now)
+        return {
+            "id": record_id,
+            "action": "inserted",
+            "scope": scope,
+            "dedupe_key": key,
+            "embedded": bool(vector),
+        }
+
+    def _find_duplicate(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        agent_id: str,
+        scope: str,
+        content: str,
+        digest: str,
+        dedupe_key: str,
+    ) -> sqlite3.Row | None:
+        """Return the newest matching row in the same partition, if any."""
+        where = (
+            "tenant_id=? AND project_id=? AND agent_id=? AND scope=? AND deleted=0"
+        )
+        params: list[Any] = [tenant_id, project_id, agent_id, scope]
+        if dedupe_key:
+            row = self._conn.execute(
+                f"SELECT rowid, * FROM memory WHERE {where} AND dedupe_key=?"
+                " ORDER BY updated_at DESC LIMIT 1",
+                [*params, dedupe_key],
+            ).fetchone()
+            if row is not None:
+                return row
+        row = self._conn.execute(
+            f"SELECT rowid, * FROM memory WHERE {where} AND hash=?"
+            " ORDER BY updated_at DESC LIMIT 1",
+            [*params, digest],
+        ).fetchone()
+        if row is not None:
+            return row
+        target = _normalize_dedupe(content)
+        if len(target) < 6:
+            return None
+        candidates = self._conn.execute(
+            f"SELECT rowid, * FROM memory WHERE {where}"
+            " ORDER BY updated_at DESC LIMIT 200",
+            params,
+        ).fetchall()
+        for candidate in candidates:
+            if _near_exact(target, _normalize_dedupe(candidate["text"])):
+                return candidate
+        return None
+
+    def _link_related(
+        self,
+        tenant_id: str,
+        project_id: str,
+        record_id: str,
+        related_to: Any,
+        now: float,
+    ) -> None:
+        for dst in self._related_ids(related_to):
+            if not dst or dst == record_id:
+                continue
+            exists = self._conn.execute(
+                "SELECT 1 FROM kg_edges WHERE tenant_id=? AND project_id=? AND"
+                " src_id=? AND dst_id=? LIMIT 1",
+                (tenant_id, project_id, record_id, dst),
+            ).fetchone()
+            if exists:
+                continue
+            self._add_edge(tenant_id, project_id, record_id, dst, "related", 1.0, now)
+            self._add_edge(tenant_id, project_id, dst, record_id, "related", 1.0, now)
 
     @staticmethod
     def _related_ids(value: Any) -> list[str]:

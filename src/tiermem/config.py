@@ -22,6 +22,7 @@ RUNTIME_KEYS = (
     "embed_dim",
     "embed_timeout",
     "half_life_days",
+    "default_scope",
     "default_project",
     "default_agent",
 )
@@ -45,6 +46,11 @@ def _float(value: Any, default: float) -> float:
         return float(str(value).strip())
     except (TypeError, ValueError):
         return default
+
+
+def _scope(value: Any, default: str = "agent") -> str:
+    text = str(value or "").strip().lower()
+    return text if text in {"global", "project", "agent"} else default
 
 
 def _parse_tokens(raw: str) -> dict[str, dict[str, str]]:
@@ -80,6 +86,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 8765
     default_tenant: str = "default"
+    default_scope: str = "agent"
     default_project: str = "default"
     default_agent: str = "default"
     allow_localhost: bool = True
@@ -131,6 +138,9 @@ class Config:
             host=str(env.get("TIERMEM_HOST", "127.0.0.1")),
             port=_int(env.get("TIERMEM_PORT"), 8765),
             default_tenant=str(env.get("TIERMEM_DEFAULT_TENANT", "default")),
+            default_scope=_scope(
+                pick("default_scope", "TIERMEM_DEFAULT_SCOPE", "agent")
+            ),
             default_project=str(pick("default_project", "TIERMEM_DEFAULT_PROJECT", "default")),
             default_agent=str(pick("default_agent", "TIERMEM_DEFAULT_AGENT", "default")),
             allow_localhost=_bool(env.get("TIERMEM_ALLOW_LOCALHOST"), True),
@@ -161,6 +171,7 @@ class Config:
         return {
             "db_path": str(self.db_path),
             "default_tenant": self.default_tenant,
+            "default_scope": self.default_scope,
             "default_project": self.default_project,
             "default_agent": self.default_agent,
             "allow_localhost": self.allow_localhost,
@@ -170,6 +181,7 @@ class Config:
                 "base_url": self.embed_base_url,
                 "model": self.embed_model,
                 "dim": self.embed_dim,
+                "timeout": self.embed_timeout,
                 "has_key": bool(self.embed_api_key),
             },
             "half_life_days": self.half_life_days,
@@ -193,6 +205,8 @@ class Config:
                 value = _int(value, self.embed_dim)
             elif key in ("embed_timeout", "half_life_days"):
                 value = _float(value, getattr(self, key))
+            elif key == "default_scope":
+                value = _scope(value, self.default_scope)
             else:
                 value = str(value)
             current[key] = value

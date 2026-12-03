@@ -28,7 +28,7 @@ from . import __version__
 from .auth import AuthMiddleware, current_identity
 from .config import Config
 from .db import SCOPES, MemoryEngine
-from .embedding import EmbeddingClient
+from .embedding import EmbeddingClient, probe_embedding
 
 logger = logging.getLogger("tiermem.server")
 
@@ -85,42 +85,54 @@ def create_app(config: Config | None = None) -> Any:
     @mcp.tool()
     async def remember(
         text: str,
-        scope: str = "agent",
+        scope: str = "",
         project: str = "",
         agent: str = "",
         user_id: str = "",
         tags: str = "",
         meta: dict[str, Any] | None = None,
         related_to: str = "",
+        dedupe_key: str = "",
+        dedupe: bool = True,
     ) -> dict[str, Any]:
-        """Write one long-term memory. Scope: global | project | agent."""
+        """Write or upsert one long-term memory. Scope: global | project | agent.
+
+        ``dedupe`` (default true) updates an existing same-scope record when the
+        ``dedupe_key`` matches or the content is identical / near-exact, instead
+        of appending duplicate rows.
+        """
         identity = _who()
         content = str(text or "").strip()
         if not content:
             return {"ok": False, "error": "text must not be empty"}
+        target_scope = scope or config.default_scope
         try:
             vector = await embedder.embed_one(content) if embedder.available else []
-            record_id = engine.add(
+            outcome = engine.remember(
                 tenant_id=identity.tenant_id,
                 project_id=project or identity.project_id,
                 agent_id=agent or identity.agent_id,
-                scope=scope or "agent",
+                scope=target_scope,
                 text=content,
                 user_id=user_id or identity.user_id,
                 tags=tags,
                 meta=meta,
                 embedding=vector,
                 related_to=related_to,
+                dedupe_key=dedupe_key,
+                dedupe=dedupe,
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         return {
             "ok": True,
-            "id": record_id,
-            "scope": scope or "agent",
+            "id": outcome["id"],
+            "action": outcome["action"],
+            "scope": outcome["scope"],
             "tenant_id": identity.tenant_id,
             "project": project or identity.project_id,
             "agent": agent or identity.agent_id,
+            "dedupe_key": outcome["dedupe_key"],
             "embedded": bool(vector),
         }
 
@@ -279,6 +291,7 @@ def create_app(config: Config | None = None) -> Any:
                 "ui": "/",
                 "memories": "/api/memories",
                 "config": "/api/config",
+                "test_embedding": "/api/config/test-embedding",
                 "backup": "/api/backup",
             },
         })
@@ -321,22 +334,30 @@ def create_app(config: Config | None = None) -> Any:
             return _error("text must not be empty")
         try:
             vector = await embedder.embed_one(text) if embedder.available else []
-            record_id = engine.add(
+            outcome = engine.remember(
                 tenant_id=identity.tenant_id,
                 project_id=str(body.get("project") or identity.project_id),
                 agent_id=str(body.get("agent") or identity.agent_id),
-                scope=str(body.get("scope") or "agent"),
+                scope=str(body.get("scope") or config.default_scope),
                 text=text,
                 user_id=str(body.get("user_id") or identity.user_id),
                 tags=body.get("tags"),
                 meta=body.get("meta") if isinstance(body.get("meta"), dict) else None,
                 embedding=vector,
                 related_to=body.get("related_to"),
+                dedupe_key=str(body.get("dedupe_key") or ""),
+                dedupe=bool(body.get("dedupe", True)),
             )
         except ValueError as exc:
             return _error(str(exc))
-        item = engine.get(record_id, tenant_id=identity.tenant_id)
-        return _json({"ok": True, "id": record_id, "item": item, "embedded": bool(vector)})
+        item = engine.get(outcome["id"], tenant_id=identity.tenant_id)
+        return _json({
+            "ok": True,
+            "id": outcome["id"],
+            "action": outcome["action"],
+            "item": item,
+            "embedded": bool(vector),
+        })
 
     async def api_delete_memory(request: Request) -> JSONResponse:
         identity = _who()
@@ -376,6 +397,8 @@ def create_app(config: Config | None = None) -> Any:
                 updates[dst] = emb[src]
         if "half_life_days" in body:
             updates["half_life_days"] = body["half_life_days"]
+        if "default_scope" in body:
+            updates["default_scope"] = body["default_scope"]
         if "default_project" in body:
             updates["default_project"] = body["default_project"]
         if "default_agent" in body:
@@ -396,6 +419,29 @@ def create_app(config: Config | None = None) -> Any:
         engine.half_life_days = config.half_life_days
         return _json({"ok": True, "config": config.public(),
                       "embedding": embedder.describe()})
+
+    async def api_test_embedding(request: Request) -> JSONResponse:
+        """Probe the configured or supplied embedding endpoint (no persistence)."""
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:  # noqa: BLE001 - empty body means "use saved config"
+            body = {}
+        emb = body.get("embedding") if isinstance(body.get("embedding"), dict) else body
+
+        def pick(name: str, saved: Any) -> Any:
+            return emb[name] if name in emb else saved
+
+        result = await probe_embedding(
+            base_url=str(pick("base_url", config.embed_base_url) or ""),
+            api_key=str(pick("api_key", config.embed_api_key) or ""),
+            model=str(pick("model", config.embed_model) or "BAAI/bge-m3"),
+            dim=_safe_int(pick("dim", config.embed_dim), config.embed_dim),
+            timeout=_safe_float(pick("timeout", config.embed_timeout), config.embed_timeout),
+        )
+        return _json(result, 200 if result.get("ok") else 400)
 
     async def api_backup(request: Request) -> Response:
         fd, tmp = tempfile.mkstemp(prefix="tiermem-backup-", suffix=".db")
@@ -429,6 +475,7 @@ def create_app(config: Config | None = None) -> Any:
         ("/api/memories/{record_id}", api_delete_memory, ["DELETE"]),
         ("/api/config", api_get_config, ["GET"]),
         ("/api/config", api_set_config, ["POST"]),
+        ("/api/config/test-embedding", api_test_embedding, ["POST"]),
         ("/api/backup", api_backup, ["GET"]),
     ):
         app.add_route(path, endpoint, methods=methods)
@@ -452,6 +499,13 @@ def create_app(config: Config | None = None) -> Any:
 def _safe_int(value: Any, default: int) -> int:
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return default
 

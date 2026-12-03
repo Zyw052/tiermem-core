@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>tiermem · memory</title>
+<title>tiermem · 长期记忆</title>
 <style>
   :root {
     --bg: #0b0d12; --panel: #12151d; --panel-2: #171b25; --line: #242938;
@@ -46,7 +46,7 @@
   .btn.sm { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
   .grid { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 12px; margin-bottom: 20px; }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
-  .stat .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; }
+  .stat .k { color: var(--muted); font-size: 12px; letter-spacing: .04em; }
   .stat .v { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .stat .s { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .main { display: grid; grid-template-columns: 1fr; gap: 18px; }
@@ -73,13 +73,14 @@
   .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
   .drawer { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; z-index: 40; }
   .drawer.open { display: block; }
-  .sheet { position: fixed; top: 0; right: 0; height: 100%; width: min(430px, 94vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -20px 0 50px rgba(0,0,0,.4); padding: 20px; overflow: auto; z-index: 50; transform: translateX(104%); transition: transform .22s ease; }
+  .sheet { position: fixed; top: 0; right: 0; height: 100%; width: min(460px, 94vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -20px 0 50px rgba(0,0,0,.4); padding: 20px; overflow: auto; z-index: 50; transform: translateX(104%); transition: transform .22s ease; }
   .drawer.open .sheet { transform: translateX(0); }
   .sheet h3 { margin: 0 0 4px; font-size: 17px; }
   .sheet p.hint { color: var(--muted); font-size: 12px; margin: 0 0 18px; }
   .field { margin-bottom: 13px; }
   .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
   .field .input, .field .select { width: 100%; }
+  .help { display: block; color: var(--muted); font-size: 11px; line-height: 1.45; margin-top: 5px; }
   .row { display: flex; gap: 10px; }
   .row > * { flex: 1; }
   .snippet-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -90,10 +91,13 @@
   .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel-2); border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: .2s; z-index: 60; box-shadow: var(--shadow); }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.err { border-color: rgba(248,113,113,.5); color: var(--danger); }
-  .section-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 22px 0 10px; }
+  .section-title { font-size: 12px; letter-spacing: .04em; color: var(--muted); margin: 22px 0 10px; }
   .kv { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
   .kv:last-child { border-bottom: 0; }
   .kv span:first-child { color: var(--muted); }
+  .test-result { margin-top: 9px; font-size: 12px; color: var(--muted); min-height: 18px; word-break: break-word; }
+  .test-result.ok { color: var(--accent-2); }
+  .test-result.err { color: var(--danger); }
   @media (max-width: 900px) { .grid { grid-template-columns: repeat(3, minmax(0,1fr)); } }
   @media (max-width: 620px) { .grid { grid-template-columns: repeat(2, minmax(0,1fr)); } .mem { flex-direction: column; } }
 </style>
@@ -101,13 +105,13 @@
 <body>
 <div class="wrap">
   <header>
-    <div class="logo"><span class="mark">◈</span> tiermem <small>single-file memory</small></div>
-    <span id="healthDot" class="dot" title="service status"></span>
-    <span id="healthText" style="color:var(--muted);font-size:12px">connecting…</span>
+    <div class="logo"><span class="mark">◈</span> tiermem <small>单文件长期记忆</small></div>
+    <span id="healthDot" class="dot" title="服务状态"></span>
+    <span id="healthText" style="color:var(--muted);font-size:12px">连接中…</span>
     <div class="grow"></div>
-    <button class="btn" id="btnRefresh">Refresh</button>
-    <button class="btn" id="btnDownload">Download DB</button>
-    <button class="btn primary" id="btnSettings">Settings</button>
+    <button class="btn" id="btnRefresh">刷新</button>
+    <button class="btn" id="btnDownload">下载数据库</button>
+    <button class="btn primary" id="btnSettings">设置</button>
   </header>
 
   <div class="grid" id="stats"></div>
@@ -115,24 +119,24 @@
   <div class="main">
     <div class="panel">
       <div class="head">
-        <h2>Memories</h2>
+        <h2>记忆列表</h2>
         <div class="grow"></div>
-        <button class="btn primary sm" id="btnAdd">+ Add</button>
+        <button class="btn primary sm" id="btnAdd">+ 新增</button>
       </div>
       <div class="body">
         <div class="toolbar">
-          <input class="input grow" id="q" placeholder="Search text or tags…" />
+          <input class="input grow" id="q" placeholder="搜索内容或标签…" />
           <select class="select" id="scope">
-            <option value="agent">agent (all visible)</option>
-            <option value="project">project</option>
-            <option value="global">global</option>
+            <option value="agent">智能体（全部可见）</option>
+            <option value="project">项目</option>
+            <option value="global">全局</option>
           </select>
-          <input class="input" id="project" placeholder="project" style="width:130px" />
-          <input class="input" id="agent" placeholder="agent" style="width:130px" />
-          <button class="btn" id="btnSearch">Search</button>
+          <input class="input" id="project" placeholder="项目" style="width:130px" />
+          <input class="input" id="agent" placeholder="智能体" style="width:130px" />
+          <button class="btn" id="btnSearch">搜索</button>
         </div>
       </div>
-      <div class="list" id="memList"><div class="empty">Loading…</div></div>
+      <div class="list" id="memList"><div class="empty">加载中…</div></div>
     </div>
   </div>
 </div>
@@ -140,53 +144,135 @@
 <div class="drawer" id="drawer">
   <div class="sheet">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-      <h3 id="sheetTitle">Settings</h3>
+      <h3 id="sheetTitle">设置</h3>
       <div style="flex:1"></div>
-      <button class="btn sm" id="btnCloseDrawer">Close</button>
+      <button class="btn sm" id="btnCloseDrawer">关闭</button>
     </div>
 
     <div id="settingsPane">
-      <p class="hint">Changes persist to the git-ignored <code>data/settings.json</code>. Environment variables still win at startup.</p>
-      <div class="section-title">Embedding (optional)</div>
-      <div class="field"><label>Base URL (OpenAI-compatible)</label><input class="input" id="cfgBase" placeholder="https://api-inference.modelscope.cn/v1" /></div>
-      <div class="field"><label>Model</label><input class="input" id="cfgModel" placeholder="BAAI/bge-m3" /></div>
-      <div class="row">
-        <div class="field"><label>Dimension</label><input class="input" id="cfgDim" type="number" min="0" /></div>
-        <div class="field"><label>API key</label><input class="input" id="cfgKey" type="password" placeholder="leave blank to keep" /></div>
-      </div>
-      <div class="field"><label>Time-decay half-life (days)</label><input class="input" id="cfgHalf" type="number" min="1" step="1" /></div>
-      <div class="row">
-        <div class="field"><label>Default project</label><input class="input" id="cfgProject" /></div>
-        <div class="field"><label>Default agent</label><input class="input" id="cfgAgent" /></div>
-      </div>
-      <button class="btn primary" id="btnSaveCfg">Save settings</button>
+      <p class="hint">修改会保存到本机的 <code>data/settings.json</code>（不会提交到仓库）。环境变量在启动时仍然优先。</p>
 
-      <div class="section-title">Remote access</div>
-      <div class="field"><label>Bearer token (stored in this browser only)</label><input class="input" id="cfgToken" type="password" placeholder="optional for localhost" /></div>
-      <button class="btn" id="btnSaveToken">Use token</button>
-      <div class="kv"><span>Auth mode</span><span id="authMode">—</span></div>
+      <div class="section-title">Embedding 语义检索（可选）</div>
+      <div class="field">
+        <label for="cfgBase">Embedding 服务地址（Base URL）</label>
+        <input class="input" id="cfgBase" placeholder="例如 https://api-inference.modelscope.cn/v1" />
+        <span class="help">OpenAI 兼容接口地址；留空则只使用本地关键词检索（FTS5）。</span>
+      </div>
+      <div class="field">
+        <label for="cfgModel">模型名称（Model）</label>
+        <input class="input" id="cfgModel" placeholder="例如 BAAI/bge-m3" />
+        <span class="help">填写服务商提供的向量模型名；不确定时保留默认值。</span>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="cfgDim">向量维度（Dimension）</label>
+          <input class="input" id="cfgDim" type="number" min="0" />
+          <span class="help">一般填 1024；保存后以接口实际返回为准。</span>
+        </div>
+        <div class="field">
+          <label for="cfgKey">API Key</label>
+          <input class="input" id="cfgKey" type="password" placeholder="留空表示不修改" />
+          <span class="help">只保存在本机设置文件中；留空不会覆盖已保存的密钥。</span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="cfgTimeout">请求超时（秒）</label>
+          <input class="input" id="cfgTimeout" type="number" min="1" step="1" />
+          <span class="help">连接 Embedding 服务的最长等待时间，默认 20 秒。</span>
+        </div>
+        <div class="field">
+          <label for="cfgHalf">记忆衰减半衰期（天）</label>
+          <input class="input" id="cfgHalf" type="number" min="1" step="1" />
+          <span class="help">数值越大旧记忆保留越久；默认 30 天。</span>
+        </div>
+      </div>
+      <button class="btn" id="btnTestEmbed">测试 Embedding 连通</button>
+      <div class="test-result" id="embedTestResult"></div>
+      <div style="height:12px"></div>
 
-      <div class="section-title">Client MCP snippet</div>
+      <div class="section-title">记忆默认值</div>
+      <div class="row">
+        <div class="field">
+          <label for="cfgScope">默认作用域（Scope）</label>
+          <select class="select" id="cfgScope">
+            <option value="agent">智能体</option>
+            <option value="project">项目</option>
+            <option value="global">全局</option>
+          </select>
+          <span class="help">新记忆默认归属范围：智能体最私密，全局同租户共享。</span>
+        </div>
+        <div class="field">
+          <label for="cfgProject">默认项目</label>
+          <input class="input" id="cfgProject" />
+          <span class="help">不指定项目时使用的项目名。</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cfgAgent">默认智能体</label>
+        <input class="input" id="cfgAgent" />
+        <span class="help">不指定智能体时使用的名称。</span>
+      </div>
+      <button class="btn primary" id="btnSaveCfg">保存设置</button>
+
+      <div class="section-title">远程访问</div>
+      <div class="field">
+        <label for="cfgToken">访问令牌（Bearer Token）</label>
+        <input class="input" id="cfgToken" type="password" placeholder="本机访问可留空" />
+        <span class="help">只保存在当前浏览器；页面提示 401 时请填写服务端配置的令牌。</span>
+      </div>
+      <button class="btn" id="btnSaveToken">使用令牌</button>
+      <div class="kv"><span>当前鉴权方式</span><span id="authMode">—</span></div>
+
+      <div class="section-title">客户端 MCP 配置</div>
+      <p class="hint" style="margin-bottom:8px">选择你使用的客户端，复制下方配置到它的 MCP 设置中即可接入。</p>
       <div class="snippet-tabs" id="snipTabs"></div>
       <pre class="code" id="snippet"></pre>
-      <button class="btn" id="btnCopySnip">Copy snippet</button>
+      <button class="btn" id="btnCopySnip">复制配置</button>
     </div>
 
     <div id="addPane" style="display:none">
-      <p class="hint">Write a durable fact. Scope controls who can recall it.</p>
-      <div class="field"><label>Text</label><textarea class="input" id="addText" rows="5" style="width:100%;resize:vertical" placeholder="A durable fact…"></textarea></div>
+      <p class="hint">记录一条长期有效的事实。作用域决定哪些调用方可以检索到它。</p>
+      <div class="field">
+        <label for="addText">记忆内容</label>
+        <textarea class="input" id="addText" rows="5" style="width:100%;resize:vertical" placeholder="例如：生产环境 tiermem 监听 172.17.0.1:8081"></textarea>
+        <span class="help">请写稳定、可复用的事实，避免寒暄、临时日志和明文密钥。</span>
+      </div>
       <div class="row">
-        <div class="field"><label>Scope</label>
-          <select class="select" id="addScope"><option value="agent">agent</option><option value="project">project</option><option value="global">global</option></select>
+        <div class="field">
+          <label for="addScope">作用域</label>
+          <select class="select" id="addScope">
+            <option value="agent">智能体</option>
+            <option value="project">项目</option>
+            <option value="global">全局</option>
+          </select>
+          <span class="help">智能体：仅本项目当前智能体；项目：同项目共享；全局：同租户共享。</span>
         </div>
-        <div class="field"><label>Project</label><input class="input" id="addProject" /></div>
+        <div class="field">
+          <label for="addProject">项目</label>
+          <input class="input" id="addProject" />
+        </div>
       </div>
       <div class="row">
-        <div class="field"><label>Agent</label><input class="input" id="addAgent" /></div>
-        <div class="field"><label>Tags (comma separated)</label><input class="input" id="addTags" /></div>
+        <div class="field">
+          <label for="addAgent">智能体</label>
+          <input class="input" id="addAgent" />
+        </div>
+        <div class="field">
+          <label for="addTags">标签（英文逗号分隔）</label>
+          <input class="input" id="addTags" />
+        </div>
       </div>
-      <div class="field"><label>Related memory IDs (optional)</label><input class="input" id="addRelated" placeholder="id1, id2" /></div>
-      <button class="btn primary" id="btnSaveMem">Save memory</button>
+      <div class="field">
+        <label for="addDedupeKey">去重键（可选）</label>
+        <input class="input" id="addDedupeKey" placeholder="例如 tiermem.port" />
+        <span class="help">相同作用域下使用同一个去重键会覆盖旧记录，适合端口、路径等会变化的事实。</span>
+      </div>
+      <div class="field">
+        <label for="addRelated">关联记忆 ID（可选）</label>
+        <input class="input" id="addRelated" placeholder="id1, id2" />
+      </div>
+      <button class="btn primary" id="btnSaveMem">保存记忆</button>
     </div>
   </div>
 </div>
@@ -217,29 +303,30 @@
     const res = await fetch(path, Object.assign({ headers: headers() }, opts || {}));
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+    if (!res.ok) throw new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
     return data;
   }
   const fmt = (n) => (n || 0).toLocaleString();
   const ago = (ts) => {
     if (!ts) return "—";
     const s = Math.max(0, Date.now() / 1000 - ts);
-    if (s < 60) return Math.round(s) + "s ago";
-    if (s < 3600) return Math.round(s / 60) + "m ago";
-    if (s < 86400) return Math.round(s / 3600) + "h ago";
-    return Math.round(s / 86400) + "d ago";
+    if (s < 60) return Math.round(s) + " 秒前";
+    if (s < 3600) return Math.round(s / 60) + " 分钟前";
+    if (s < 86400) return Math.round(s / 3600) + " 小时前";
+    return Math.round(s / 86400) + " 天前";
   };
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const scopeLabel = (s) => ({ global: "全局", project: "项目", agent: "智能体" }[s] || s);
 
   function renderStats(s) {
     const st = s.stats || {};
     const cards = [
-      ["Total", fmt(st.total), "memories"],
-      ["Global", fmt(st.by_scope && st.by_scope.global), "tenant-wide"],
-      ["Project", fmt(st.by_scope && st.by_scope.project), "shared"],
-      ["Agent", fmt(st.by_scope && st.by_scope.agent), "private"],
-      ["KG edges", fmt(st.kg_edges), "1-hop links"],
-      ["DB size", ((st.db_size || 0) / 1024).toFixed(1) + " KB", st.fts5 ? "FTS5 on" : "FTS5 off"],
+      ["记忆总数", fmt(st.total), "条长期记忆"],
+      ["全局", fmt(st.by_scope && st.by_scope.global), "同租户共享"],
+      ["项目", fmt(st.by_scope && st.by_scope.project), "同项目共享"],
+      ["智能体", fmt(st.by_scope && st.by_scope.agent), "当前智能体私有"],
+      ["知识图谱边", fmt(st.kg_edges), "一跳关联"],
+      ["数据库大小", ((st.db_size || 0) / 1024).toFixed(1) + " KB", st.fts5 ? "FTS5 已启用" : "FTS5 未启用"],
     ];
     $("stats").innerHTML = cards.map(([k, v, sub]) =>
       `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`
@@ -249,7 +336,7 @@
   function renderList(data) {
     const items = data.items || [];
     if (!items.length) {
-      $("memList").innerHTML = `<div class="empty">No memories yet. Add one to get started.</div>`;
+      $("memList").innerHTML = `<div class="empty">还没有记忆，点击右上角“新增”开始记录。</div>`;
       return;
     }
     $("memList").innerHTML = items.map((m) => `
@@ -257,22 +344,23 @@
         <div class="content">
           <div class="text">${esc(m.text)}</div>
           <div class="meta">
-            <span class="chip ${esc(m.scope)}">${esc(m.scope)}</span>
+            <span class="chip ${esc(m.scope)}">${esc(scopeLabel(m.scope))}</span>
             <span>${esc(m.project || "—")} / ${esc(m.agent || "—")}</span>
             <span>${ago(m.created_at)}</span>
             ${(m.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
-            ${m.has_embedding ? `<span class="chip">vector</span>` : ""}
+            ${m.has_embedding ? `<span class="chip">向量</span>` : ""}
+            ${m.dedupe_key ? `<span class="chip">去重键 ${esc(m.dedupe_key)}</span>` : ""}
             <span style="opacity:.6">${esc(m.id)}</span>
           </div>
         </div>
-        <div class="actions"><button class="btn sm danger" data-del="${esc(m.id)}">Delete</button></div>
+        <div class="actions"><button class="btn sm danger" data-del="${esc(m.id)}">删除</button></div>
       </div>`).join("");
     $("memList").querySelectorAll("[data-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!confirm("Delete this memory?")) return;
+        if (!confirm("确定删除这条记忆吗？")) return;
         try {
           await api("/api/memories/" + encodeURIComponent(btn.dataset.del), { method: "DELETE" });
-          toast("Deleted");
+          toast("已删除");
           await refreshAll();
         } catch (e) { toast(e.message, true); }
       });
@@ -284,13 +372,13 @@
       const s = await api("/api/status");
       status = s;
       $("healthDot").className = "dot ok";
-      $("healthText").textContent = "online · v" + s.version + (s.embedding.enabled ? " · embedding" : " · lexical");
+      $("healthText").textContent = "在线 · v" + s.version + (s.embedding.enabled ? " · 语义检索" : " · 关键词检索");
       renderStats(s);
       $("authMode").textContent = s.identity.auth_mode;
       return s;
     } catch (e) {
       $("healthDot").className = "dot err";
-      $("healthText").textContent = "offline";
+      $("healthText").textContent = "离线";
       throw e;
     }
   }
@@ -311,7 +399,7 @@
     catch (e) { toast(e.message, true); }
   }
 
-  // ---------------------------------------------------------------- settings
+  // ---------------------------------------------------------------- 设置
   const SNIPPETS = {
     Antigravity: (base) => JSON.stringify({
       mcpServers: { tiermem: { type: "streamable-http", url: base + "/mcp", headers: { Authorization: "Bearer ${TIERMEM_TOKEN}" } } }
@@ -341,12 +429,14 @@
     const settings = which === "settings";
     $("settingsPane").style.display = settings ? "" : "none";
     $("addPane").style.display = settings ? "none" : "";
-    $("sheetTitle").textContent = settings ? "Settings" : "Add memory";
+    $("sheetTitle").textContent = settings ? "设置" : "新增记忆";
     if (settings) fillConfig();
     else {
       $("addText").value = "";
       $("addTags").value = "";
+      $("addDedupeKey").value = "";
       $("addRelated").value = "";
+      $("addScope").value = (status && status.config && status.config.default_scope) || "agent";
       $("addProject").value = status ? status.identity.project_id : "";
       $("addAgent").value = status ? status.identity.agent_id : "";
     }
@@ -362,7 +452,9 @@
       $("cfgModel").value = e.model || "BAAI/bge-m3";
       $("cfgDim").value = e.dim || 1024;
       $("cfgKey").value = "";
+      $("cfgTimeout").value = c.config.embed_timeout || 20;
       $("cfgHalf").value = c.config.half_life_days || 30;
+      $("cfgScope").value = c.config.default_scope || "agent";
       $("cfgProject").value = c.config.default_project || "";
       $("cfgAgent").value = c.config.default_agent || "";
       $("cfgToken").value = token || "";
@@ -370,18 +462,18 @@
     } catch (e) { toast(e.message, true); }
   }
 
-  // ----------------------------------------------------------------- events
+  // ----------------------------------------------------------------- 事件
   $("btnRefresh").addEventListener("click", refreshAll);
   $("btnDownload").addEventListener("click", () => {
-    // Fetch with auth header then save blob (Bearer works for remote too).
+    // 带鉴权头请求后用 Blob 保存，远程访问同样可用。
     fetch("/api/backup", { headers: headers() }).then(async (r) => {
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) throw new Error("请求失败（HTTP " + r.status + "）");
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = "tiermem.db"; a.click();
       URL.revokeObjectURL(url);
-      toast("Database downloaded");
+      toast("数据库已下载");
     }).catch((e) => toast(e.message, true));
   });
   $("btnSettings").addEventListener("click", () => openDrawer("settings"));
@@ -391,21 +483,50 @@
   $("btnSearch").addEventListener("click", () => refreshList().catch((e) => toast(e.message, true)));
   $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") refreshList().catch((err) => toast(err.message, true)); });
 
+  $("btnTestEmbed").addEventListener("click", async () => {
+    const out = $("embedTestResult");
+    out.className = "test-result";
+    out.textContent = "正在测试 Embedding 连通…";
+    const embedding = {
+      base_url: $("cfgBase").value.trim(),
+      model: $("cfgModel").value.trim(),
+      dim: Number($("cfgDim").value) || 0,
+      timeout: Number($("cfgTimeout").value) || 20,
+    };
+    if ($("cfgKey").value) embedding.api_key = $("cfgKey").value;
+    try {
+      const r = await api("/api/config/test-embedding", {
+        method: "POST",
+        headers: headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ embedding }),
+      });
+      out.className = "test-result ok";
+      out.textContent = "连通成功：向量维度 " + r.dim + "，耗时 " + r.latency_ms + " 毫秒";
+      toast("Embedding 连通正常");
+    } catch (e) {
+      out.className = "test-result err";
+      out.textContent = "测试失败：" + e.message;
+      toast(e.message, true);
+    }
+  });
+
   $("btnSaveCfg").addEventListener("click", async () => {
     const body = {
       embedding: {
         base_url: $("cfgBase").value.trim(),
         model: $("cfgModel").value.trim(),
         dim: Number($("cfgDim").value) || 0,
+        timeout: Number($("cfgTimeout").value) || 20,
       },
       half_life_days: Number($("cfgHalf").value) || 30,
+      default_scope: $("cfgScope").value,
       default_project: $("cfgProject").value.trim(),
       default_agent: $("cfgAgent").value.trim(),
     };
     if ($("cfgKey").value) body.embedding.api_key = $("cfgKey").value;
     try {
       await api("/api/config", { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
-      toast("Settings saved");
+      toast("设置已保存");
       await refreshStatus();
       fillConfig();
     } catch (e) { toast(e.message, true); }
@@ -413,16 +534,16 @@
   $("btnSaveToken").addEventListener("click", () => {
     token = $("cfgToken").value.trim();
     if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
-    toast("Token saved, refreshing…");
+    toast("令牌已保存，正在刷新…");
     refreshAll();
   });
   $("btnCopySnip").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText($("snippet").textContent); toast("Copied"); }
-    catch (_) { toast("Copy failed; select manually", true); }
+    try { await navigator.clipboard.writeText($("snippet").textContent); toast("已复制"); }
+    catch (_) { toast("复制失败，请手动选择复制", true); }
   });
   $("btnSaveMem").addEventListener("click", async () => {
     const text = $("addText").value.trim();
-    if (!text) return toast("Text is required", true);
+    if (!text) return toast("请填写记忆内容", true);
     const body = {
       text,
       scope: $("addScope").value,
@@ -430,10 +551,12 @@
       agent: $("addAgent").value.trim(),
       tags: $("addTags").value.trim(),
       related_to: $("addRelated").value.trim(),
+      dedupe_key: $("addDedupeKey").value.trim(),
+      dedupe: true,
     };
     try {
-      await api("/api/memories", { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
-      toast("Memory saved");
+      const r = await api("/api/memories", { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
+      toast(r.action === "updated" ? "已更新同一条记忆" : "记忆已保存");
       closeDrawer();
       await refreshAll();
     } catch (e) { toast(e.message, true); }
