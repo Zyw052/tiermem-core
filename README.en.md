@@ -1,0 +1,375 @@
+[简体中文](./README.md) | [English](./README.en.md)
+
+# TierMem Core
+
+[![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-119%20passed-brightgreen.svg)](#tests)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![MCP](https://img.shields.io/badge/MCP-streamable--http-6f42c1.svg)](#mcp-tools)
+
+> A standalone, cross-agent shared long-term memory hub for AI agents: one SQLite file delivers hybrid retrieval, a knowledge graph, Option C dual-layer memory, MCP, REST API and a zero-build embedded Web UI.
+
+TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP.
+
+## Highlights
+
+- **Cross-agent shared memory**: `global` / `project` / `agent` scopes; wider scopes stay visible to narrower callers, and multiple clients (MCP + REST) share one store.
+- **Single-file SQLite**: defaults to `data/tiermem.db` in WAL mode; FTS5/BM25 lexical search with CJK character segmentation; no external vector database.
+- **Optional semantic retrieval**: OpenAI-compatible Embeddings (default model `BAAI/bge-m3`, stored as float32 BLOBs, pure-Python cosine) and an optional Reranker (default `BAAI/bge-reranker-v2-m3`).
+- **Knowledge graph**: bi-temporal directed facts (`kg_entities` + `kg_edges`, `valid_from` / `valid_until`), entity impact analysis and 1-hop graph-boosted recall.
+- **Guardrails first**: `global` / `project` / `entity` scoped guardrails are always pinned first and never truncated when compiling context.
+- **Option C dual-layer memory**:
+  - **Layer 1 Write Gate** (`POST /api/write-gate`, or `gate=true` on `remember` / `ingest_turn`): deterministic rules first, optional LLM refinement; returns `accept` / `candidate` / `reject`; secrets and credentials are never sent to external models.
+  - **Layer 2 Context Compile** (`POST /api/context/compile`): pinned guardrails → BM25 + Vector + KG → deterministic rank + MMR → optional Reranker with hard timeout and circuit breaker; typically ~1.2s with a 2.1s hard budget and fail-open fallback.
+- **Auditable governance**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
+- **Engineer-friendly**: optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
+- **Verified**: 119 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, HTTP MockTransport; no external gateway or model callbacks).
+
+## Architecture Overview
+
+```mermaid
+flowchart TD
+    CLIENT["MCP Clients and REST Callers"] --> MCP["MCP Transports: /mcp Streamable HTTP, /sse legacy, /messages/"]
+    CLIENT --> REST["REST API and Embedded Web UI: /api/*, /v1/*, /"]
+
+    REST --> WG["Layer 1 Write Gate: POST /api/write-gate and gate=true on remember or ingest_turn"]
+    WG -->|"accept"| LIVE["Live Memory: memory, memory_fts, memory_evidence"]
+    WG -->|"candidate"| CAND["Candidate Queue: memory_candidates pending"]
+    WG -->|"reject"| DROP["Drop: secret, chatter or transient"]
+
+    CAND -->|"review_candidate approve"| LIVE
+    MCP --> LIVE
+    MCP --> KG["Knowledge Graph: kg_entities and kg_edges bi-temporal"]
+    MCP --> GR["Guardrails: guardrails scoped by global / project / entity"]
+    REST --> KG
+    REST --> GR
+
+    REST --> CC["Layer 2 Context Compile: POST /api/context/compile"]
+    CC --> G1["1. Scope binding resolution + Guardrails pinned first"]
+    G1 --> G2["2. BM25 + BGE-M3 vector + 1-hop KG recall"]
+    G2 --> G3["3. Deterministic rank + MMR diversity"]
+    G3 --> G4["4. Optional Reranker: hard timeout + circuit breaker"]
+    G4 --> PACK["Compact Context Pack: guardrails first, memories next, edges last"]
+    LIVE --> G2
+    LIVE --> G3
+    KG --> G2
+    GR --> G1
+    PACK -->|"fail-open, 2.1s hard budget, ~1.2s typical"| CLIENT
+```
+
+## 30-Second Quickstart
+
+### 1. Environment Template
+
+Save the following as a local `tiermem.env` file (`chmod 600`, never commit it; the repo `.gitignore` ignores `tiermem.env*`). All paths and domains are generic placeholders; replace them for your environment.
+
+```bash
+# tiermem.env -- local only, mode 600
+TIERMEM_HOST=127.0.0.1
+TIERMEM_PORT=8765
+# Static bearer token map: token:tenant[:project[:agent[:user[:team]]]], comma-separated
+TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
+
+# Optional: OpenAI-compatible Embedding endpoint
+TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
+TIERMEM_EMBED_MODEL=BAAI/bge-m3
+TIERMEM_EMBED_DIM=1024
+TIERMEM_EMBED_API_KEY=change-me
+
+# Optional: Reranker endpoint
+# TIERMEM_RERANK_BASE_URL=https://rerank.example.com/v1
+# TIERMEM_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+# TIERMEM_RERANK_TIMEOUT_MS=1000
+
+# Optional: N-turn LLM consolidator
+# TIERMEM_LLM_BASE_URL=https://llm.example.com/v1
+# TIERMEM_LLM_MODEL=your-model
+# TIERMEM_LLM_API_KEY=change-me
+# TIERMEM_CONSOLIDATE_ENABLED=false
+# TIERMEM_CONSOLIDATE_EVERY_N_TURNS=25
+
+# Optional: embedded Web UI session auth
+# TIERMEM_WEB_USERNAME=admin
+# TIERMEM_WEB_PASSWORD=change-me
+# TIERMEM_WEB_AUTH_SECRET=change-me-to-a-long-random-secret
+```
+
+The data directory defaults to `data/` under the repository root and the database defaults to `<data>/tiermem.db` (override with `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH`).
+
+### 2. Run Locally
+
+```bash
+git clone https://github.com/Zyw052/tiermem-core.git
+cd tiermem-core
+python3 -m venv .venv
+.venv/bin/pip install -e ".[test]"
+
+set -a; . ./tiermem.env; set +a
+.venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+# Alternative: .venv/bin/uvicorn tiermem.server:app --host 0.0.0.0 --port 8765
+```
+
+Open `http://127.0.0.1:8765/` for the embedded console; `GET /healthz` is the public health probe.
+
+### 3. Optional: systemd Deployment (Generic Example)
+
+```ini
+[Unit]
+Description=TierMem Core MCP Memory Hub
+After=network.target
+
+[Service]
+User=tiermem
+Group=tiermem
+WorkingDirectory=/opt/tiermem-core
+EnvironmentFile=/opt/tiermem-core/tiermem.env
+ExecStart=/opt/tiermem-core/.venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tiermem-core/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+For public access, put it behind an HTTPS reverse proxy, for example exposing `https://mem.example.com/mcp`, and always require `Authorization: Bearer <token>`.
+
+### 4. Optional: Docker Deployment (Generic Example)
+
+```bash
+docker build -t tiermem-core .
+docker run -d --name tiermem-core \
+  -p 127.0.0.1:8421:8421 \
+  -v tiermem-data:/data \
+  -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
+  -e TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1 \
+  -e TIERMEM_EMBED_MODEL=BAAI/bge-m3 \
+  -e TIERMEM_EMBED_API_KEY=change-me \
+  tiermem-core
+curl -fsS http://127.0.0.1:8421/healthz
+```
+
+The image sets `TIERMEM_DATA_DIR=/data`, `TIERMEM_DB_PATH=/data/tiermem.db`, `TIERMEM_HOST=0.0.0.0` and `TIERMEM_PORT=8421`; mount `/data` for persistence.
+
+## Connect an MCP Client
+
+Minimal `mcp_config.json` example (replace with your HTTPS endpoint for remote deployments):
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "type": "streamable-http",
+      "url": "https://mem.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${TIERMEM_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+- For local direct access use `"url": "http://127.0.0.1:8765/mcp"`.
+- Legacy SSE clients can use `"type": "sse"` with the `/sse` endpoint.
+- Only `/healthz`, `/login` and `/api/web-auth/*` are public; `/mcp`, `/sse` and `/messages/` require a Bearer Token for remote or proxied access.
+
+## Core Concepts
+
+- **Scopes**: `global` (whole tenant), `project` (same project), `agent` (same project + agent). Wider scopes are always visible to narrower callers.
+- **Bi-temporal and atomic slots**: writes with `supersedes_id` or `entity` + `attr` + `val` soft-supersede active rows by setting `valid_until`, preserving full history; an empty `source_ref` sets `meta.orphan_source=true`.
+- **Provenance and review**: memories carry `revision` and `evidence_refs`, with evidence rows in `memory_evidence`. `propose_memory` only creates a `pending` row in `memory_candidates`; `review_candidate` promotes it to live memory on approval.
+- **Audit and mutation logs**: write paths append to `audit_log`; bi-temporal changes and GC actions append to `mutation_log`.
+- **ACL and loadouts**: `TIERMEM_V3_ACL_MODE=shadow|enforce|off`; `enforce` applies SQL-level ACL predicates before FTS/LIKE ranking, and unknown agents fail closed. `tiermem-seed-policies` fills in generic `global` / `project` / `agent` scopes and `cto` / `assistant` / `worker` / `reader` presets.
+- **Fail-open**: if Embeddings, Reranker, Write Gate LLM or consolidator LLM are missing, failing or slow, the service degrades to the deterministic path without blocking the main flow.
+
+## MCP Tools
+
+The server registers 13 MCP tools (available on `/mcp` Streamable HTTP and the legacy `/sse` endpoints):
+
+| Tool | Parameters (with defaults) | Description |
+|---|---|---|
+| `remember` | `text, scope="", project="", agent="", user_id="", tags="", meta=None, related_to="", dedupe_key="", dedupe=True, importance=None, ttl_days=None, supersedes_id=None, entity="", attr="", val="", source_ref="", evidence_refs=None, gate=False` | Write or upsert one long-term memory; same-scope dedupe by `dedupe_key`, content hash and near-exact content; `gate=true` runs the Layer 1 Write Gate first. |
+| `recall` | `query, scope="", project="", agent="", limit=6, user_id="", include_historical=False` | FTS5/BM25 + time decay + optional vector and 1-hop KG search; returns `score_breakdown`, `filtered_out`, `budget`, `acl`. |
+| `forget` | `record_id="", scope="", project="", agent="", confirm=False` | Delete one record or erase by range (requires `confirm=true` when no range is specified). |
+| `profile` | `project="", agent=""` | Return identity, memory stats, search modes, embedding description and scope list. |
+| `list` | `scope="", project="", agent="", limit=20, offset=0, query="", since=0.0, include_historical=False` | List memories visible to the caller, newest first. |
+| `ingest_turn` | `text, role="user", scope="", project="", agent="", user_id="", meta=None, gate=False` | Buffer one conversation turn; triggers background consolidation at `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` when enabled. |
+| `propose_memory` | `text, scope="", project="", agent="", user_id="", tags="", meta=None, dedupe_key="", evidence_refs=None, reason=""` | Writes only to `memory_candidates` (`pending`), never to live memories. Controlled by `TIERMEM_V3_REVIEW_QUEUE` (enabled by default). |
+| `list_candidates` | `status="pending", scope="", project="", agent="", limit=20, offset=0` | List candidates filtered by status and scope. |
+| `review_candidate` | `candidate_id, decision, reason="", expected_version=None, reviewer=""` | Approve or reject a candidate; supports optimistic locking via `expected_version`; approval writes live memory, evidence rows and audit entries. |
+| `note_fact` | `src, relation, dst, fact, source_ref="", confidence=0.8, src_kind="unknown", dst_kind="unknown"` | Record a bi-temporal directed fact triple; an existing active triple is soft-superseded via `valid_until`. |
+| `kg_impact` | `entity, depth=1` | Return the 1–2 hop impact subgraph, inbound/outbound edge counts and source refs. |
+| `add_guardrail` | `rule, scope="", entity="", severity="hard", evidence_ref="", project=""` | Add a guardrail; when `scope` is omitted it is inferred as `entity` → `project` → `global`. |
+| `guardrail_check` | `entity="", project="", scope=""` | Match active guardrails for the context, increment hit counters and write an audit entry. |
+
+## REST API Reference
+
+Except for public routes, all endpoints accept a Bearer Token or a valid Web session Cookie. Direct, non-proxied loopback requests are trusted by default when `TIERMEM_ALLOW_LOCALHOST=true`; identity can be overridden with `X-Tiermem-Tenant`, `X-Tiermem-Project`, `X-Tiermem-Agent`, `X-Tiermem-User`, `X-Tiermem-Team`.
+
+### Protocols and Access
+
+| Method and Path | Description |
+|---|---|
+| `GET /healthz` | Public health probe: version, tools, protocol paths, Embedding/FTS5 status. |
+| `GET /login` | Embedded login page (public). |
+| `POST /api/web-auth/login` | Web login via JSON or form; issues the `tiermem_session` Cookie; rate-limited per IP. |
+| `POST /api/web-auth/logout` | Clear the session Cookie. |
+| `GET /api/web-auth/me` | Report current Bearer/Cookie auth state. |
+| `POST /mcp` | Streamable HTTP MCP endpoint. |
+| `GET /sse`, `/messages/` | Legacy SSE MCP endpoints. |
+| `GET /`, `GET /ui` | Embedded zero-build Web console. |
+
+### Status, Memory and Configuration
+
+| Method and Path | Description |
+|---|---|
+| `GET /api/status` | Dashboard stats, identity, config summary and endpoint index. |
+| `GET /api/memories` | List/search memories; supports `project`, `agent`, `scope` (including `all`), `limit`, `offset`, `query`, `include_historical`. |
+| `POST /api/memories` | Add or dedupe-upsert a memory. |
+| `DELETE /api/memories/{record_id}` | Delete a specific memory. |
+| `GET /api/config` | Read non-secret config and embedding description. |
+| `POST /api/config` | Update embedding, time decay, default identity, consolidator, review queue runtime settings and persist to `data/settings.json`. |
+| `POST /api/config/test-embedding` | Probe the Embedding endpoint without persisting. |
+| `POST /api/config/test-llm` | Probe the consolidator LLM endpoint without persisting. |
+| `POST /api/recall` | HTTP recall; supports `query`, `limit`, `max_items`, `max_chars`, `include_historical` and returns full budget/ACL info. |
+| `GET /api/backup` | Build and download a consistent SQLite snapshot via `VACUUM INTO`. |
+| `POST /api/gc` | Controlled archival GC (TTL expiry sets `valid_until`, low importance is archived), never hard-deletes; supports `dry_run`. |
+
+### Option C Dual-Layer Memory
+
+| Method and Path | Description |
+|---|---|
+| `POST /api/write-gate` | Layer 1 Write Gate dry-run decision: returns `decision` (`accept` / `candidate` / `reject`), reason, confidence, redacted preview and routing hint; optional `use_llm` refinement, fail-open. |
+| `POST /api/context/compile` | Layer 2 Context Compile: returns `pack_text`, `items`, `guardrails`, `memories`, `edges`, `counts`, `rerank_status`, `stage_latency_ms`, etc.; defaults to `dry_run=true` read-only, 2.1s hard budget, ~1.2s typical. |
+| `GET /api/context-pack` | Read an entity context pack (guardrails, edges, memories, sources); increments access and guardrail hit counters and writes audit entries. |
+
+### Knowledge Graph, Guardrails and Governance
+
+| Method and Path | Description |
+|---|---|
+| `POST /api/kg/note_fact` | Write a bi-temporal entity relation fact. |
+| `GET /api/kg/impact/{entity}` | Entity impact; query param `depth` supports 1–2. |
+| `GET /api/guardrails` | List guardrails; supports `scope`, `project`, `entity`, `include_inactive`. |
+| `POST /api/guardrails` | Add a guardrail (optional `valid_from`, `evidence_ref`, `severity`). |
+| `POST /api/guardrails/check` | Check active guardrails for a context, return matches and increment counters. |
+| `GET /api/graph` | Return entity nodes, active edges, guardrail counts and graph stats. |
+| `GET /api/lint`, `POST /api/lint` | Anti-rot lint: orphan entities, long prose memories, missing `source_ref`, stale guardrails, duplicate entity candidates. |
+| `GET /api/scopes`, `POST /api/scopes` | List or upsert named scopes. |
+| `GET /api/scopes/{scope_id}`, `PUT`, `DELETE` | Read, update or delete a named scope. |
+| `GET /api/bindings`, `POST /api/bindings` | List or upsert scope bindings (`integration` / `kind` / `external_id` → `scope_id`). |
+| `GET /api/bindings/{binding_id}`, `DELETE` | Read or delete a binding. |
+| `GET /api/loadouts`, `POST /api/loadouts` | List or upsert agent loadouts (role, scopes, max layer, budgets, write/propose permissions, tag filters). |
+| `GET /api/loadouts/{agent_id}`, `PUT`, `DELETE` | Read, update or delete a loadout. |
+
+### Candidate Review, Audit and Maintenance
+
+| Method and Path | Description |
+|---|---|
+| `GET /api/candidates` | List memory candidates (default `status=pending`); requires reviewer permission. |
+| `POST /api/candidates` | Propose a new candidate (writes only to `memory_candidates`). |
+| `POST /api/candidates/{candidate_id}/review` | Approve or reject a candidate; supports `expected_version` conflict checks. |
+| `GET /v1/audit` | Query the audit log; supports `limit`, `since`, `action`. |
+| `GET /v1/mutations` | Query the append-only `mutation_log` (newest first, supports `limit`). |
+| `GET /v1/view` | Glass-Box Markdown view (active facts + mutation diff + missing source summary); supports `days` / `since_days`. |
+| `GET /v1/consolidate/preview`, `POST /v1/consolidate/preview` | Zero-LLM maintenance preview: duplicate, near-duplicate, slot conflict, expired and stale findings; generates candidates with stable keys only when `generate_candidates=true` is passed explicitly. |
+| `POST /v1/skills/draft` | Render an Experience-to-Skill Markdown draft in memory from `memory_ids` and/or `tags` and return it as an attachment with no filesystem side effects. |
+
+### Buffer and Consolidator
+
+| Method and Path | Description |
+|---|---|
+| `POST /api/buffer/ingest` | Append one turn to the buffer and schedule background consolidation when the threshold is reached. |
+| `GET /api/buffer/status` | Show buffer count and consolidator status/last result. |
+| `POST /api/buffer/consolidate` | Trigger one consolidation immediately (requires an LLM). |
+
+### Write Gate and Context Compile Examples
+
+```bash
+# Layer 1: Write Gate dry-run (does not write live memory)
+curl -sS -X POST http://127.0.0.1:8765/api/write-gate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"The project uses SQLite WAL for long-term memory.","tags":"decision","use_llm":false}'
+
+# Layer 2: Compile a compact context pack (dry_run=true by default)
+curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
+  -H 'Content-Type: application/json' \
+  -d '{"project":"default","entity":"tiermem","prompt":"deployment constraints","max_lines":8,"max_chars":900}'
+```
+
+## Authentication and Security
+
+- **Public routes**: only `/healthz`, `/login`, `/api/web-auth/login`, `/api/web-auth/logout`, `/api/web-auth/me`.
+- **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`) are trusted by default when `TIERMEM_ALLOW_LOCALHOST=true`. Set it to `false` to require Bearer Tokens everywhere.
+- **Bearer Tokens**: `TIERMEM_TOKENS` format is `token:tenant[:project[:agent[:user[:team]]]],...`; `TIERMEM_TOKEN` is a single-token shorthand (default tenant). Invalid tokens return `401` with `WWW-Authenticate: Bearer`.
+- **Web sessions**: enabled when `TIERMEM_WEB_USERNAME`, `TIERMEM_WEB_PASSWORD` and `TIERMEM_WEB_AUTH_SECRET` are all set; the Cookie is an HMAC-signed `HttpOnly; Secure; SameSite=Lax` token; default session is 12 hours, or `TIERMEM_WEB_SESSION_DAYS` (default 30 days) with remember-me; 10 failures per IP in 5 minutes trigger rate limiting.
+- **Secret hygiene**: the Write Gate detects and rejects common plaintext secrets/credentials and never sends secrets to external models; `tiermem.env` and `data/` are never committed; `data/settings.json` is written with mode `600`.
+- **Data operations**: `/api/backup` uses online SQLite `VACUUM INTO`; GC only sets `valid_until` / `archived` and never hard-deletes.
+
+## Configuration
+
+Environment variables override `data/settings.json` and built-in defaults. UI edits persist to `data/settings.json` (git-ignored, mode 600).
+
+| Variable | Default | Description |
+|---|---|---|
+| `TIERMEM_DATA_DIR` | `./data` | Data directory (git-ignored) |
+| `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite database path |
+| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | Bind address and port |
+| `TIERMEM_DEFAULT_TENANT` | `default` | Default tenant |
+| `TIERMEM_DEFAULT_SCOPE` | `agent` | Default scope: `global` / `project` / `agent` |
+| `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | Default project and agent identity |
+| `TIERMEM_ALLOW_LOCALHOST` | `true` | Trust direct loopback requests |
+| `TIERMEM_TOKENS` | — | Static bearer token map |
+| `TIERMEM_TOKEN` | — | Single-token shorthand (default tenant) |
+| `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web console username and password |
+| `TIERMEM_WEB_AUTH_SECRET` | — | Web session HMAC signing secret (required to enable Web login) |
+| `TIERMEM_WEB_SESSION_DAYS` | `30` | Remember-me session days (1–365) |
+| `TIERMEM_EMBED_BASE_URL` | — | OpenAI-compatible Embedding Base URL (enables semantic search) |
+| `TIERMEM_EMBED_API_KEY` | — | Embedding API key (env/local settings only) |
+| `TIERMEM_EMBED_MODEL` | `BAAI/bge-m3` | Embedding model |
+| `TIERMEM_EMBED_DIM` | `1024` | Embedding dimension |
+| `TIERMEM_EMBED_TIMEOUT` | `20.0` | Embedding timeout (seconds) |
+| `TIERMEM_HALF_LIFE_DAYS` | `30` | Time-decay half-life |
+| `TIERMEM_CONSOLIDATE_ENABLED` | `false` | Enable background N-turn consolidation |
+| `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` | `25` | Buffered turns per consolidation (5–200) |
+| `TIERMEM_LLM_BASE_URL` / `TIERMEM_LLM_MODEL` / `TIERMEM_LLM_API_KEY` | — | OpenAI-compatible LLM config for consolidator |
+| `TIERMEM_V3_REVIEW_QUEUE` | `true` | Enable candidate review queue tools and APIs |
+| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL mode: `shadow` / `enforce` / `off` |
+| `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker endpoint and key |
+| `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker model |
+| `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker timeout in ms (50–2000) |
+| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `300` | Embedding timeout during compile in ms (50–1500) |
+| `TIERMEM_COMPILE_MAX_TOTAL_MS` | `2000` | Total compile budget in ms (200–2100, internal cap 2.09s) |
+| `TIERMEM_WRITE_GATE_LLM_BASE_URL` / `MODEL` / `API_KEY` | — | Optional Write Gate LLM refinement config |
+| `TIERMEM_WRITE_GATE_LLM_TIMEOUT` | `8.0` | Write Gate LLM timeout (seconds) |
+
+## Helper Commands
+
+```bash
+# Idempotently seed generic scopes and agent loadouts without overwriting existing policies
+.venv/bin/tiermem-seed-policies --db-path ./data/tiermem.db
+
+# Controlled archival GC (never hard-deletes)
+.venv/bin/python -m tiermem.gc --dry-run --db-path ./data/tiermem.db
+
+# Export a read-only Glass-Box Markdown view
+.venv/bin/python -m tiermem.export_view --since-days 7 --db-path ./data/tiermem.db
+```
+
+## Tests
+
+```bash
+.venv/bin/pip install -e ".[test]"
+.venv/bin/python -m pytest -q
+```
+
+There are currently **119** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn and `httpx.MockTransport`; no external model or notification gateway is called.
+
+## License
+
+[MIT](./LICENSE)

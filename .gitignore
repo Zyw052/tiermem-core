@@ -1,0 +1,36 @@
+# runtime data & secrets (never commit)
+data/
+*.local.json
+*.db
+*.db*
+*.db-wal
+*.db-shm
+*.bak*
+*.sqlite
+*.sqlite3
+.env
+.env*
+tiermem.env*
+tiermem.env*.bak*
+*.key
+settings.json
+
+# agent/tool local metadata
+.commandcode/
+
+# python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/

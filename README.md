@@ -1,0 +1,375 @@
+[简体中文](./README.md) | [English](./README.en.md)
+
+# TierMem Core
+
+[![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-119%20passed-brightgreen.svg)](#测试)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![MCP](https://img.shields.io/badge/MCP-streamable--http-6f42c1.svg)](#mcp-工具)
+
+> 面向 AI Agent 的独立、跨 Agent 共享长期记忆中枢：单个 SQLite 文件即可提供混合检索、知识图谱、Option C 双层记忆、MCP、REST API 与内置零构建 Web UI。
+
+TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。
+
+## 核心亮点
+
+- **跨 Agent 共享记忆**：`global` / `project` / `agent` 三级作用域；更宽作用域对更窄调用方可见，支持多客户端（MCP + REST）共享同一记忆库。
+- **单文件 SQLite**：默认 `data/tiermem.db`，WAL 模式；FTS5/BM25 词法检索，中文按字切分；无需外部向量库。
+- **可选语义检索**：兼容 OpenAI 接口的 Embedding（默认模型 `BAAI/bge-m3`，float32 BLOB 存储，纯 Python 余弦计算）与可选 Reranker（默认 `BAAI/bge-reranker-v2-m3`）。
+- **知识图谱**：双时态有向事实（`kg_entities` + `kg_edges`，`valid_from` / `valid_until`），实体影响分析，1-hop 图谱加权召回。
+- **护栏优先**：`global` / `project` / `entity` 作用域护栏，编译上下文时始终置顶且不截断。
+- **Option C 双层记忆**：
+  - **Layer 1 写入门控**（`POST /api/write-gate`，或 `remember` / `ingest_turn` 的 `gate=true`）：确定性规则优先，可选 LLM 精修；输出 `accept` / `candidate` / `reject`，密钥与凭据永不下发外部模型。
+  - **Layer 2 上下文编译**（`POST /api/context/compile`）：Guardrails 置顶 → BM25 + Vector + KG → 确定性排序与 MMR → 可选 Reranker（硬超时 + 熔断），典型约 1.2s、硬预算 2.1s，失败自动 fail-open。
+- **可信治理**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
+- **工程友好**：可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
+- **可验证**：119 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
+
+## 架构总览
+
+```mermaid
+flowchart TD
+    CLIENT["MCP 客户端与 REST 调用方"] --> MCP["MCP 协议入口：/mcp Streamable HTTP、/sse 兼容端点、/messages/"]
+    CLIENT --> REST["REST API 与内置 Web UI：/api/*、/v1/*、/"]
+
+    REST --> WG["Layer 1 写入门控：POST /api/write-gate 以及 remember / ingest_turn 的 gate=true"]
+    WG -->|"accept"| LIVE["实时记忆：memory、memory_fts、memory_evidence"]
+    WG -->|"candidate"| CAND["候选审核队列：memory_candidates pending"]
+    WG -->|"reject"| DROP["丢弃：密钥、闲聊或瞬时状态"]
+
+    CAND -->|"review_candidate 审批通过"| LIVE
+    MCP --> LIVE
+    MCP --> KG["知识图谱：kg_entities 与 kg_edges 双时态"]
+    MCP --> GR["护栏：guardrails 按 global / project / entity 作用域"]
+    REST --> KG
+    REST --> GR
+
+    REST --> CC["Layer 2 上下文编译：POST /api/context/compile"]
+    CC --> G1["1. 作用域绑定解析 + Guardrails 置顶固定"]
+    G1 --> G2["2. BM25 + BGE-M3 向量 + 1-hop 知识图谱召回"]
+    G2 --> G3["3. 确定性排序 + MMR 多样性"]
+    G3 --> G4["4. 可选 Reranker：硬超时 + 熔断器"]
+    G4 --> PACK["紧凑上下文包：护栏优先、记忆其次、关系边最后"]
+    LIVE --> G2
+    LIVE --> G3
+    KG --> G2
+    GR --> G1
+    PACK -->|"fail-open，硬预算 2.1s，典型约 1.2s"| CLIENT
+```
+
+## 30 秒快速开始
+
+### 1. 环境变量模板
+
+将下列内容保存为本机文件 `tiermem.env`（`chmod 600`，切勿提交到版本库；仓库 `.gitignore` 已忽略 `tiermem.env*`）。所有路径与域名均为通用占位符，请按实际环境替换。
+
+```bash
+# tiermem.env —— 仅本机保存，权限 600
+TIERMEM_HOST=127.0.0.1
+TIERMEM_PORT=8765
+# 静态 Bearer Token 映射：token:tenant[:project[:agent[:user[:team]]]]，多个以逗号分隔
+TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
+
+# 可选：OpenAI 兼容 Embedding 端点
+TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
+TIERMEM_EMBED_MODEL=BAAI/bge-m3
+TIERMEM_EMBED_DIM=1024
+TIERMEM_EMBED_API_KEY=change-me
+
+# 可选：Reranker 端点
+# TIERMEM_RERANK_BASE_URL=https://rerank.example.com/v1
+# TIERMEM_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+# TIERMEM_RERANK_TIMEOUT_MS=1000
+
+# 可选：N 轮对话 LLM 归纳器
+# TIERMEM_LLM_BASE_URL=https://llm.example.com/v1
+# TIERMEM_LLM_MODEL=your-model
+# TIERMEM_LLM_API_KEY=change-me
+# TIERMEM_CONSOLIDATE_ENABLED=false
+# TIERMEM_CONSOLIDATE_EVERY_N_TURNS=25
+
+# 可选：内置 Web UI 登录会话
+# TIERMEM_WEB_USERNAME=admin
+# TIERMEM_WEB_PASSWORD=change-me
+# TIERMEM_WEB_AUTH_SECRET=change-me-to-a-long-random-secret
+```
+
+数据目录默认是仓库根目录下的 `data/`，数据库默认 `<data>/tiermem.db`（可通过 `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH` 覆盖）。
+
+### 2. 本地启动
+
+```bash
+git clone https://github.com/Zyw052/tiermem-core.git
+cd tiermem-core
+python3 -m venv .venv
+.venv/bin/pip install -e ".[test]"
+
+set -a; . ./tiermem.env; set +a
+.venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+# 也可使用：.venv/bin/uvicorn tiermem.server:app --host 0.0.0.0 --port 8765
+```
+
+打开 `http://127.0.0.1:8765/` 即可使用内置控制台；`GET /healthz` 为公开健康探针。
+
+### 3. 可选：systemd 部署（通用示例）
+
+```ini
+[Unit]
+Description=TierMem Core MCP Memory Hub
+After=network.target
+
+[Service]
+User=tiermem
+Group=tiermem
+WorkingDirectory=/opt/tiermem-core
+EnvironmentFile=/opt/tiermem-core/tiermem.env
+ExecStart=/opt/tiermem-core/.venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tiermem-core/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+公网访问建议放在 HTTPS 反向代理之后，例如对外暴露 `https://mem.example.com/mcp`，并始终要求 `Authorization: Bearer <token>`。
+
+### 4. 可选：Docker 部署（通用示例）
+
+```bash
+docker build -t tiermem-core .
+docker run -d --name tiermem-core \
+  -p 127.0.0.1:8421:8421 \
+  -v tiermem-data:/data \
+  -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
+  -e TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1 \
+  -e TIERMEM_EMBED_MODEL=BAAI/bge-m3 \
+  -e TIERMEM_EMBED_API_KEY=change-me \
+  tiermem-core
+curl -fsS http://127.0.0.1:8421/healthz
+```
+
+镜像内置 `TIERMEM_DATA_DIR=/data`、`TIERMEM_DB_PATH=/data/tiermem.db`、`TIERMEM_HOST=0.0.0.0`、`TIERMEM_PORT=8421`，持久化数据请挂载 `/data`。
+
+## 接入 MCP 客户端
+
+最小 `mcp_config.json` 示例（远程部署请替换为你的 HTTPS 入口）：
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "type": "streamable-http",
+      "url": "https://mem.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${TIERMEM_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+- 本地直连可改为 `"url": "http://127.0.0.1:8765/mcp"`。
+- 兼容旧式 SSE 的客户端可使用 `"type": "sse"` 与 `"/sse"` 端点。
+- 公开路由仅 `/healthz`、`/login`、`/api/web-auth/*`；`/mcp`、`/sse`、`/messages/` 在远程或经代理访问时必须携带 Bearer Token。
+
+## 核心概念
+
+- **作用域（Scope）**：`global`（整个租户）、`project`（同项目）、`agent`（同项目 + 同 Agent）。更宽作用域始终对更窄调用方可见。
+- **双时态与原子槽位**：通过 `supersedes_id` 或 `entity` + `attr` + `val` 写入，旧活跃记录以 `valid_until` 软替换并完整保留历史；空 `source_ref` 会标记 `meta.orphan_source=true`。
+- **溯源与审核**：记忆携带 `revision` 与 `evidence_refs`，证据写入 `memory_evidence`；`propose_memory` 只进入 `memory_candidates` 的 `pending` 状态，`review_candidate` 审批通过后才晋升为实时记忆。
+- **审计与变更日志**：写路径追加 `audit_log`；双时态变更与 GC 动作追加 `mutation_log`。
+- **ACL 与 Loadout**：`TIERMEM_V3_ACL_MODE=shadow|enforce|off`；`enforce` 模式在 FTS/LIKE 排序前施加 SQL 级 ACL 谓词，未知 Agent 失败关闭。`tiermem-seed-policies` 可补齐通用 `global` / `project` / `agent` 作用域及 `cto` / `assistant` / `worker` / `reader` 预设。
+- **Fail-open**：Embedding、Reranker、写入门控 LLM、归纳器 LLM 任一不可用或超时，服务自动降级到确定性路径，不阻塞主流程。
+
+## MCP 工具
+
+服务当前注册 13 个 MCP 工具（`/mcp` Streamable HTTP 与 `/sse` 兼容端点均可用）：
+
+| 工具 | 参数（含默认值） | 说明 |
+|---|---|---|
+| `remember` | `text, scope="", project="", agent="", user_id="", tags="", meta=None, related_to="", dedupe_key="", dedupe=True, importance=None, ttl_days=None, supersedes_id=None, entity="", attr="", val="", source_ref="", evidence_refs=None, gate=False` | 写入或 upsert 一条长期记忆；同作用域按 `dedupe_key`、内容哈希、近似内容去重；`gate=true` 时先经过 Layer 1 写入门控。 |
+| `recall` | `query, scope="", project="", agent="", limit=6, user_id="", include_historical=False` | FTS5/BM25 + 时间衰减 + 可选向量与 1-hop KG 检索；返回 `score_breakdown`、`filtered_out`、`budget`、`acl`。 |
+| `forget` | `record_id="", scope="", project="", agent="", confirm=False` | 删除单条记录，或按范围批量擦除（未指定范围时需 `confirm=true`）。 |
+| `profile` | `project="", agent=""` | 返回身份、记忆统计、检索模式、Embedding 描述与作用域列表。 |
+| `list` | `scope="", project="", agent="", limit=20, offset=0, query="", since=0.0, include_historical=False` | 按时间倒序列出调用方可见记忆。 |
+| `ingest_turn` | `text, role="user", scope="", project="", agent="", user_id="", meta=None, gate=False` | 缓冲一轮对话；达到 `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` 且启用归纳器时后台归纳。 |
+| `propose_memory` | `text, scope="", project="", agent="", user_id="", tags="", meta=None, dedupe_key="", evidence_refs=None, reason=""` | 仅写入 `memory_candidates`（`pending`），绝不修改实时记忆。受 `TIERMEM_V3_REVIEW_QUEUE`（默认开启）控制。 |
+| `list_candidates` | `status="pending", scope="", project="", agent="", limit=20, offset=0` | 按状态与作用域列出候选。 |
+| `review_candidate` | `candidate_id, decision, reason="", expected_version=None, reviewer=""` | `approve` / `reject` 候选；支持乐观锁 `expected_version`；通过时写入实时记忆、证据行与审计日志。 |
+| `note_fact` | `src, relation, dst, fact, source_ref="", confidence=0.8, src_kind="unknown", dst_kind="unknown"` | 记录双时态有向事实三元组；同一活跃三元组自动以 `valid_until` 软替换。 |
+| `kg_impact` | `entity, depth=1` | 返回实体的 1–2 跳影响子图、入/出边计数与来源引用。 |
+| `add_guardrail` | `rule, scope="", entity="", severity="hard", evidence_ref="", project=""` | 新增护栏；未指定 `scope` 时按 `entity` → `project` → `global` 自动推断。 |
+| `guardrail_check` | `entity="", project="", scope=""` | 按上下文匹配活跃护栏，并递增命中计数、写入审计日志。 |
+
+## REST API 参考
+
+除公开路由外，以下接口接受 Bearer Token 或有效 Web 会话 Cookie；直连且未经过代理的本机回环请求在 `TIERMEM_ALLOW_LOCALHOST=true` 时默认信任，可通过 `X-Tiermem-Tenant`、`X-Tiermem-Project`、`X-Tiermem-Agent`、`X-Tiermem-User`、`X-Tiermem-Team` 覆盖身份。
+
+### 协议与准入
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /healthz` | 公开健康探针：版本、工具列表、协议路径、Embedding/FTS5 状态。 |
+| `GET /login` | 内置登录页（公开）。 |
+| `POST /api/web-auth/login` | Web 登录，支持 JSON 或表单；签发 `tiermem_session` Cookie；按 IP 限制失败次数。 |
+| `POST /api/web-auth/logout` | 清除会话 Cookie。 |
+| `GET /api/web-auth/me` | 查询当前 Bearer/Cookie 认证状态。 |
+| `POST /mcp` | Streamable HTTP MCP 端点。 |
+| `GET /sse`、`/messages/` | 兼容旧式 SSE 的 MCP 端点。 |
+| `GET /`、`GET /ui` | 内置零构建 Web 控制台。 |
+
+### 状态、记忆与配置
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/status` | 仪表盘统计、身份、配置摘要与端点索引。 |
+| `GET /api/memories` | 列出/搜索记忆；支持 `project`、`agent`、`scope`（含 `all`）、`limit`、`offset`、`query`、`include_historical`。 |
+| `POST /api/memories` | 新增或去重写入记忆。 |
+| `DELETE /api/memories/{record_id}` | 删除指定记忆。 |
+| `GET /api/config` | 读取非敏感配置与 Embedding 描述。 |
+| `POST /api/config` | 更新 Embedding、时间衰减、默认身份、归纳器、审核队列等运行时设置并持久化到 `data/settings.json`。 |
+| `POST /api/config/test-embedding` | 探测 Embedding 端点连通性（不持久化）。 |
+| `POST /api/config/test-llm` | 探测归纳器 LLM 端点连通性（不持久化）。 |
+| `POST /api/recall` | HTTP 检索；支持 `query`、`limit`、`max_items`、`max_chars`、`include_historical`，返回完整预算与 ACL 信息。 |
+| `GET /api/backup` | 使用 `VACUUM INTO` 生成并下载 SQLite 一致性快照。 |
+| `POST /api/gc` | 受控归档 GC（TTL 过期置 `valid_until`，低重要度归档），永不硬删除；支持 `dry_run`。 |
+
+### Option C 双层记忆
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/write-gate` | Layer 1 写入门控干跑决策：返回 `decision`（`accept` / `candidate` / `reject`）、原因、置信度、脱敏预览与路由建议；可选 `use_llm` 精修，失败 fail-open。 |
+| `POST /api/context/compile` | Layer 2 上下文编译：返回 `pack_text`、`items`、`guardrails`、`memories`、`edges`、`counts`、`rerank_status`、`stage_latency_ms` 等；默认 `dry_run=true` 只读，硬预算 2.1s，典型约 1.2s。 |
+| `GET /api/context-pack` | 读取实体上下文包（含护栏、关系边、记忆与来源），会递增访问与护栏命中计数并写入审计日志。 |
+
+### 知识图谱、护栏与治理
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/kg/note_fact` | 写入双时态实体关系事实。 |
+| `GET /api/kg/impact/{entity}` | 实体影响范围；查询参数 `depth` 支持 1–2。 |
+| `GET /api/guardrails` | 列出护栏；支持 `scope`、`project`、`entity`、`include_inactive`。 |
+| `POST /api/guardrails` | 新增护栏（可指定 `valid_from`、`evidence_ref`、`severity`）。 |
+| `POST /api/guardrails/check` | 按上下文检查活跃护栏，返回命中列表并递增计数。 |
+| `GET /api/graph` | 返回实体节点、活跃关系边、护栏计数与图谱统计。 |
+| `GET /api/lint`、`POST /api/lint` | 反腐烂巡检：孤立实体、长散文记忆、缺失 `source_ref`、陈旧护栏、重复实体候选。 |
+| `GET /api/scopes`、`POST /api/scopes` | 列出或 upsert 命名作用域。 |
+| `GET /api/scopes/{scope_id}`、`PUT`、`DELETE` | 读取、更新或删除命名作用域。 |
+| `GET /api/bindings`、`POST /api/bindings` | 列出或 upsert 作用域绑定（`integration` / `kind` / `external_id` → `scope_id`）。 |
+| `GET /api/bindings/{binding_id}`、`DELETE` | 读取或删除绑定。 |
+| `GET /api/loadouts`、`POST /api/loadouts` | 列出或 upsert Agent Loadout（角色、作用域、层级、预算、写/提议权限、标签过滤）。 |
+| `GET /api/loadouts/{agent_id}`、`PUT`、`DELETE` | 读取、更新或删除 Loadout。 |
+
+### 候选审核、审计与维护
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/candidates` | 列出记忆候选（默认 `status=pending`）；需审核权限。 |
+| `POST /api/candidates` | 提议新候选（只写 `memory_candidates`）。 |
+| `POST /api/candidates/{candidate_id}/review` | 审批或拒绝候选；支持 `expected_version` 冲突检测。 |
+| `GET /v1/audit` | 查询审计日志；支持 `limit`、`since`、`action`。 |
+| `GET /v1/mutations` | 查询只追加的 `mutation_log`（倒序，支持 `limit`）。 |
+| `GET /v1/view` | Glass-Box Markdown 视图（活跃事实 + 变更 Diff + 缺失来源统计）；支持 `days` / `since_days`。 |
+| `GET /v1/consolidate/preview`、`POST /v1/consolidate/preview` | 零 LLM 维护预览：发现重复、近似重复、槽位冲突、过期与陈旧记录；仅显式传入 `generate_candidates=true` 时以稳定键生成候选。 |
+| `POST /v1/skills/draft` | 按 `memory_ids` 和/或 `tags` 在内存中渲染 Experience-to-Skill Markdown 草稿并返回附件，无文件系统副作用。 |
+
+### 缓冲与归纳器
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/buffer/ingest` | 写入一轮对话缓冲区，达到阈值时调度后台归纳。 |
+| `GET /api/buffer/status` | 查看缓冲数量与归纳器状态/最近结果。 |
+| `POST /api/buffer/consolidate` | 立即触发一次归纳（需配置 LLM）。 |
+
+### 写入门控与上下文编译示例
+
+```bash
+# Layer 1：写入门控干跑（不写入实时记忆）
+curl -sS -X POST http://127.0.0.1:8765/api/write-gate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"项目决定使用 SQLite WAL 作为长期记忆存储。","tags":"decision","use_llm":false}'
+
+# Layer 2：编译紧凑上下文包（默认 dry_run=true）
+curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
+  -H 'Content-Type: application/json' \
+  -d '{"project":"default","entity":"tiermem","prompt":"部署约束","max_lines":8,"max_chars":900}'
+```
+
+## 认证与安全
+
+- **公开路由**：仅 `/healthz`、`/login`、`/api/web-auth/login`、`/api/web-auth/logout`、`/api/web-auth/me`。
+- **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`），且 `TIERMEM_ALLOW_LOCALHOST=true` 时，默认以本机身份放行。设为 `false` 可强制所有请求携带 Bearer Token。
+- **Bearer Token**：`TIERMEM_TOKENS` 格式为 `token:tenant[:project[:agent[:user[:team]]]],...`；`TIERMEM_TOKEN` 为单 Token 简写（默认租户）。无效 Token 返回 `401` 与 `WWW-Authenticate: Bearer`。
+- **Web 会话**：同时配置 `TIERMEM_WEB_USERNAME`、`TIERMEM_WEB_PASSWORD`、`TIERMEM_WEB_AUTH_SECRET` 后启用；Cookie 为 `HttpOnly; Secure; SameSite=Lax` 的 HMAC 签名令牌；默认会话 12 小时，勾选记住登录则使用 `TIERMEM_WEB_SESSION_DAYS`（默认 30 天）；同一 IP 5 分钟内失败 10 次触发限流。
+- **密钥保护**：写入门控识别常见明文密钥/凭据并直接拒绝，且不会把密钥发送给外部模型；`tiermem.env` 与 `data/` 均不入库，`data/settings.json` 写入权限 `600`。
+- **数据操作**：`/api/backup` 使用 SQLite 在线 `VACUUM INTO`；GC 只做 `valid_until` / `archived` 软处理，永不硬删除。
+
+## 配置项
+
+环境变量优先级高于 `data/settings.json` 与内置默认值。UI 修改会持久化到 `data/settings.json`（git 忽略，权限 600）。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `TIERMEM_DATA_DIR` | `./data` | 数据目录（git 忽略） |
+| `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite 数据库路径 |
+| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | 监听地址与端口 |
+| `TIERMEM_DEFAULT_TENANT` | `default` | 默认租户 |
+| `TIERMEM_DEFAULT_SCOPE` | `agent` | 默认作用域：`global` / `project` / `agent` |
+| `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | 默认项目与 Agent 身份 |
+| `TIERMEM_ALLOW_LOCALHOST` | `true` | 是否信任直连本机回环请求 |
+| `TIERMEM_TOKENS` | — | 静态 Bearer Token 映射 |
+| `TIERMEM_TOKEN` | — | 单 Token 简写（默认租户） |
+| `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web 控制台登录用户名与密码 |
+| `TIERMEM_WEB_AUTH_SECRET` | — | Web 会话 HMAC 签名密钥（启用 Web 登录所必需） |
+| `TIERMEM_WEB_SESSION_DAYS` | `30` | 记住登录的会话天数（1–365） |
+| `TIERMEM_EMBED_BASE_URL` | — | OpenAI 兼容 Embedding Base URL（启用语义检索） |
+| `TIERMEM_EMBED_API_KEY` | — | Embedding API Key（仅环境变量/本地设置） |
+| `TIERMEM_EMBED_MODEL` | `BAAI/bge-m3` | Embedding 模型 |
+| `TIERMEM_EMBED_DIM` | `1024` | Embedding 维度 |
+| `TIERMEM_EMBED_TIMEOUT` | `20.0` | Embedding 超时（秒） |
+| `TIERMEM_HALF_LIFE_DAYS` | `30` | 时间衰减半衰期 |
+| `TIERMEM_CONSOLIDATE_ENABLED` | `false` | 是否启用 N 轮对话后台归纳 |
+| `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` | `25` | 触发归纳的缓冲轮数（5–200） |
+| `TIERMEM_LLM_BASE_URL` / `TIERMEM_LLM_MODEL` / `TIERMEM_LLM_API_KEY` | — | 归纳器兼容 OpenAI 的 LLM 配置 |
+| `TIERMEM_V3_REVIEW_QUEUE` | `true` | 启用候选审核队列工具与接口 |
+| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL 模式：`shadow` / `enforce` / `off` |
+| `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker 端点与密钥 |
+| `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker 模型 |
+| `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker 超时毫秒（50–2000） |
+| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `300` | 上下文编译阶段 Embedding 超时毫秒（50–1500） |
+| `TIERMEM_COMPILE_MAX_TOTAL_MS` | `2000` | 上下文编译总预算毫秒（200–2100，内部上限 2.09s） |
+| `TIERMEM_WRITE_GATE_LLM_BASE_URL` / `MODEL` / `API_KEY` | — | 写入门控可选 LLM 精修配置 |
+| `TIERMEM_WRITE_GATE_LLM_TIMEOUT` | `8.0` | 写入门控 LLM 超时（秒） |
+
+## 辅助命令
+
+```bash
+# 幂等补齐通用作用域与 Agent Loadout，不覆盖已有策略
+.venv/bin/tiermem-seed-policies --db-path ./data/tiermem.db
+
+# 受控归档 GC（永不硬删除）
+.venv/bin/python -m tiermem.gc --dry-run --db-path ./data/tiermem.db
+
+# 导出只读 Glass-Box Markdown 视图
+.venv/bin/python -m tiermem.export_view --since-days 7 --db-path ./data/tiermem.db
+```
+
+## 测试
+
+```bash
+.venv/bin/pip install -e ".[test]"
+.venv/bin/python -m pytest -q
+```
+
+当前共 **119** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn 与 `httpx.MockTransport`，不会访问外部模型或通知网关。
+
+## 许可证
+
+[MIT](./LICENSE)
