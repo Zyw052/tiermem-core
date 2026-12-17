@@ -18,6 +18,7 @@ import logging
 import re
 import tempfile
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +32,11 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 
 from . import __version__, web_auth, write_gate
 from .auth import AuthMiddleware, current_identity
-from .compiler import RerankCircuitBreaker, compile_context
+from .compiler import (
+    RerankCircuitBreaker,
+    aclose_rerank_clients,
+    compile_context,
+)
 from .config import Config
 from .db import SCOPES, MemoryEngine
 from .embedding import EmbeddingClient, probe_embedding
@@ -641,7 +646,8 @@ def create_app(config: Config | None = None) -> Any:
         text = str(query or "").strip()
         try:
             vector = await embedder.embed_one(text) if (embedder.available and text) else []
-            detailed = engine.search_detailed(
+            detailed = await asyncio.to_thread(
+                engine.search_detailed,
                 tenant_id=identity.tenant_id,
                 project_id=project or identity.project_id,
                 agent_id=agent or identity.agent_id,
@@ -710,7 +716,7 @@ def create_app(config: Config | None = None) -> Any:
     async def profile(project: str = "", agent: str = "") -> dict[str, Any]:
         """Identity, memory counts, search modes and database info."""
         identity = _who()
-        stats = engine.stats(identity.tenant_id)
+        stats = await asyncio.to_thread(engine.stats, identity.tenant_id)
         return {
             "ok": True,
             "service": "tiermem-core",
@@ -738,7 +744,8 @@ def create_app(config: Config | None = None) -> Any:
         """Enumerate memories visible to the caller, newest first."""
         identity = _who()
         try:
-            items, total = engine.list_memories(
+            items, total = await asyncio.to_thread(
+                engine.list_memories,
                 tenant_id=identity.tenant_id,
                 project_id=project or identity.project_id,
                 agent_id=agent or identity.agent_id,
@@ -890,12 +897,13 @@ def create_app(config: Config | None = None) -> Any:
         if not _can_review(identity):
             return {"ok": False, "error": "candidate reviewer required"}
         try:
-            items, total = engine.list_candidates(
+            items, total = await asyncio.to_thread(
+                engine.list_candidates,
                 tenant_id=identity.tenant_id,
                 status=status,
-                scope=scope,
-                project_id=project,
-                agent_id=agent,
+                scope=scope or "",
+                project_id=project or identity.project_id,
+                agent_id=agent or identity.agent_id,
                 limit=limit,
                 offset=offset,
             )
@@ -1026,8 +1034,25 @@ def create_app(config: Config | None = None) -> Any:
     for route in mcp.sse_app().routes:
         app.router.routes.append(route)
 
+    async def shutdown_clients() -> None:
+        await embedder.aclose()
+        await aclose_rerank_clients()
+
+    original_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan_with_cleanup(starlette_app: Any):
+        async with original_lifespan(starlette_app) as state:
+            try:
+                yield state
+            finally:
+                await shutdown_clients()
+
+    app.router.lifespan_context = lifespan_with_cleanup
+
     # ------------------------------------------------------------ REST / UI
     async def healthz(request: Request) -> JSONResponse:
+        stats = await asyncio.to_thread(engine.stats, config.default_tenant)
         return _json({
             "status": "ok",
             "service": "tiermem-core",
@@ -1039,7 +1064,7 @@ def create_app(config: Config | None = None) -> Any:
                 "messages": "/messages/",
             },
             "embedding": embedder.available,
-            "fts5": engine.stats(config.default_tenant)["fts5"],
+            "fts5": stats["fts5"],
         })
 
     async def index(request: Request) -> Response:
@@ -1050,13 +1075,32 @@ def create_app(config: Config | None = None) -> Any:
         html = _LOGIN_HTML.read_text("utf-8")
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
+    def _request_peer(request: Request) -> str:
+        return request.client.host if request.client else ""
+
     def _request_ip(request: Request) -> str:
         headers = {
             "x-real-ip": request.headers.get("x-real-ip", ""),
             "x-forwarded-for": request.headers.get("x-forwarded-for", ""),
         }
-        fallback = request.client.host if request.client else ""
-        return web_auth.client_ip(headers, fallback)
+        peer = _request_peer(request)
+        return web_auth.client_ip(
+            headers,
+            peer,
+            peer=peer,
+            trusted_proxies=config.trusted_proxies,
+        )
+
+    def _cookie_secure(request: Request) -> bool:
+        headers = {"x-forwarded-proto": request.headers.get("x-forwarded-proto", "")}
+        scheme = request.url.scheme if request.url else ""
+        return web_auth.resolve_cookie_secure(
+            scheme=scheme,
+            headers=headers,
+            peer=_request_peer(request),
+            trusted_proxies=config.trusted_proxies,
+            override=config.cookie_secure,
+        )
 
     async def api_web_auth_login(request: Request) -> JSONResponse:
         content_type = request.headers.get("content-type", "")
@@ -1122,7 +1166,10 @@ def create_app(config: Config | None = None) -> Any:
         response.headers.append(
             "set-cookie",
             web_auth.build_cookie_header(
-                web_auth.COOKIE_NAME, token, max_age=max_age
+                web_auth.COOKIE_NAME,
+                token,
+                max_age=max_age,
+                secure=_cookie_secure(request),
             ),
         )
         return response
@@ -1131,7 +1178,9 @@ def create_app(config: Config | None = None) -> Any:
         response = JSONResponse({"ok": True})
         response.headers.append(
             "set-cookie",
-            web_auth.build_expired_cookie_header(web_auth.COOKIE_NAME),
+            web_auth.build_expired_cookie_header(
+                web_auth.COOKIE_NAME, secure=_cookie_secure(request)
+            ),
         )
         return response
 
@@ -1171,7 +1220,7 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_status(request: Request) -> JSONResponse:
         identity = _who()
-        stats = engine.stats(identity.tenant_id)
+        stats = await asyncio.to_thread(engine.stats, identity.tenant_id)
         return _json({
             "ok": True,
             "service": "tiermem-core",
@@ -1231,7 +1280,8 @@ def create_app(config: Config | None = None) -> Any:
         query = params.get("query") or ""
         include_historical = str(params.get("include_historical") or "").strip().lower() in ("1", "true", "yes")
         try:
-            items, total = engine.list_memories(
+            items, total = await asyncio.to_thread(
+                engine.list_memories,
                 tenant_id=identity.tenant_id,
                 project_id=project,
                 agent_id=agent,
@@ -1533,7 +1583,7 @@ def create_app(config: Config | None = None) -> Any:
 
         os.close(fd)
         try:
-            engine.backup_to(tmp)
+            await asyncio.to_thread(engine.backup_to, tmp)
         except Exception as exc:  # noqa: BLE001
             try:
                 os.unlink(tmp)
@@ -1563,7 +1613,7 @@ def create_app(config: Config | None = None) -> Any:
             dry_run = bool(body.get("dry_run"))
         elif str(request.query_params.get("dry_run") or "").strip().lower() in ("1", "true", "yes"):
             dry_run = True
-        result = engine.gc(dry_run=dry_run)
+        result = await asyncio.to_thread(engine.gc, dry_run=dry_run)
         return _json({"ok": True, **result})
 
     async def api_mutations(request: Request) -> JSONResponse:
@@ -1573,7 +1623,7 @@ def create_app(config: Config | None = None) -> Any:
         if denied:
             return denied
         limit = _safe_int(request.query_params.get("limit"), 50)
-        mutations = engine.list_mutations(limit=limit)
+        mutations = await asyncio.to_thread(engine.list_mutations, limit=limit)
         return _json({"ok": True, "count": len(mutations), "mutations": mutations})
 
     async def api_view(request: Request) -> Response:
@@ -1588,8 +1638,11 @@ def create_app(config: Config | None = None) -> Any:
             or "7"
         )
         days = _safe_int(raw_days, 7)
-        markdown = render_view_markdown(
-            engine, tenant_id=identity.tenant_id, since_days=days,
+        markdown = await asyncio.to_thread(
+            render_view_markdown,
+            engine,
+            tenant_id=identity.tenant_id,
+            since_days=days,
         )
         return Response(
             content=markdown.encode("utf-8"),
@@ -1604,7 +1657,8 @@ def create_app(config: Config | None = None) -> Any:
             return _error("candidate reviewer required", 403)
         params = request.query_params
         try:
-            items, total = engine.list_candidates(
+            items, total = await asyncio.to_thread(
+                engine.list_candidates,
                 tenant_id=identity.tenant_id,
                 status=params.get("status") or "pending",
                 scope=params.get("scope") or "",
@@ -1706,7 +1760,8 @@ def create_app(config: Config | None = None) -> Any:
         if denied:
             return denied
         params = request.query_params
-        entries = engine.list_audit(
+        entries = await asyncio.to_thread(
+            engine.list_audit,
             tenant_id=identity.tenant_id,
             limit=_safe_int(params.get("limit"), 50),
             since_ts=(
@@ -1729,7 +1784,8 @@ def create_app(config: Config | None = None) -> Any:
         text = str(body.get("query") or "").strip()
         try:
             vector = await embedder.embed_one(text) if (embedder.available and text) else []
-            detailed = engine.search_detailed(
+            detailed = await asyncio.to_thread(
+                engine.search_detailed,
                 tenant_id=identity.tenant_id,
                 project_id=str(body.get("project") or identity.project_id),
                 agent_id=str(body.get("agent") or identity.agent_id),
@@ -1787,8 +1843,10 @@ def create_app(config: Config | None = None) -> Any:
         if generate and not _can_propose(identity):
             return _error("agent cannot propose or has no loadout", 403)
         try:
-            result = consolidate_preview(
-                engine, tenant_id=identity.tenant_id,
+            result = await asyncio.to_thread(
+                consolidate_preview,
+                engine,
+                tenant_id=identity.tenant_id,
                 generate_candidates=generate,
                 stale_days=_safe_int(body.get("stale_days"), 90),
                 near_duplicate_threshold=_safe_float(
@@ -1812,9 +1870,12 @@ def create_app(config: Config | None = None) -> Any:
         if error:
             return error
         try:
-            markdown = render_skill_draft(
-                engine, tenant_id=identity.tenant_id,
-                memory_ids=body.get("memory_ids"), tags=body.get("tags"),
+            markdown = await asyncio.to_thread(
+                render_skill_draft,
+                engine,
+                tenant_id=identity.tenant_id,
+                memory_ids=body.get("memory_ids"),
+                tags=body.get("tags"),
                 title=str(body.get("title") or "Operational Experience"),
                 limit=_safe_int(body.get("limit"), 50),
             )
@@ -2157,7 +2218,8 @@ def create_app(config: Config | None = None) -> Any:
     async def api_context_pack(request: Request) -> JSONResponse:
         identity = _who()
         params = request.query_params
-        result = engine.context_pack(
+        result = await asyncio.to_thread(
+            engine.context_pack,
             tenant_id=identity.tenant_id,
             project=params.get("project") or "",
             entity=params.get("entity") or "",
@@ -2169,11 +2231,11 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_graph(request: Request) -> JSONResponse:
         identity = _who()
-        return _json(engine.graph(identity.tenant_id))
+        return _json(await asyncio.to_thread(engine.graph, identity.tenant_id))
 
     async def api_lint(request: Request) -> JSONResponse:
         identity = _who()
-        return _json(engine.lint(identity.tenant_id))
+        return _json(await asyncio.to_thread(engine.lint, identity.tenant_id))
 
     for path, endpoint, methods in (
         ("/healthz", healthz, ["GET"]),
@@ -2228,6 +2290,10 @@ def create_app(config: Config | None = None) -> Any:
     def shutdown() -> None:
         engine.close()
 
+    async def ashutdown() -> None:
+        await shutdown_clients()
+        engine.close()
+
     wrapped.tiermem = SimpleNamespace(
         config=config,
         engine=engine,
@@ -2235,6 +2301,8 @@ def create_app(config: Config | None = None) -> Any:
         mcp=mcp,
         inner_app=app,
         shutdown=shutdown,
+        ashutdown=ashutdown,
+        shutdown_clients=shutdown_clients,
         consolidation_state=consolidation_state,
         run_consolidation=_run_consolidation,
         schedule_consolidation=_schedule_consolidation,

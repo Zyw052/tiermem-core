@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -73,6 +74,23 @@ def _scope(value: Any, default: str = "agent") -> str:
     return text if text in {"global", "project", "agent"} else default
 
 
+def _trusted_proxies(value: Any) -> str:
+    text = str(value if value is not None else "").strip()
+    if text.lower() in {"", "none", "off", "false"}:
+        return ""
+    items = [part.strip() for part in text.split(",") if part.strip()]
+    return ",".join(items)
+
+
+def _cookie_secure_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"true", "1", "yes", "on"}:
+        return "true"
+    if text in {"false", "0", "no", "off"}:
+        return "false"
+    return "auto"
+
+
 def _parse_tokens(raw: str) -> dict[str, dict[str, str]]:
     """Parse ``token:tenant[:project[:agent[:user[:team]]]],...``."""
     out: dict[str, dict[str, str]] = {}
@@ -112,6 +130,8 @@ class Config:
     default_project: str = "default"
     default_agent: str = "default"
     allow_localhost: bool = True
+    trusted_proxies: str = "127.0.0.1,::1"
+    cookie_secure: str = "auto"
     tokens: dict[str, dict[str, str]] = field(default_factory=dict)
     web_auth_username: str = ""
     web_auth_password: str = ""
@@ -148,7 +168,7 @@ class Config:
         root: str | os.PathLike[str] | None = None,
         data_dir: str | os.PathLike[str] | None = None,
         env: Mapping[str, str] | None = None,
-    ) -> "Config":
+    ) -> Config:
         env = os.environ if env is None else env
         root_p = Path(root).resolve() if root else Path(__file__).resolve().parents[2]
         data_p = Path(data_dir).resolve() if data_dir else Path(
@@ -187,6 +207,10 @@ class Config:
             default_project=str(pick("default_project", "TIERMEM_DEFAULT_PROJECT", "default")),
             default_agent=str(pick("default_agent", "TIERMEM_DEFAULT_AGENT", "default")),
             allow_localhost=_bool(env.get("TIERMEM_ALLOW_LOCALHOST"), True),
+            trusted_proxies=_trusted_proxies(
+                env.get("TIERMEM_TRUSTED_PROXIES", "127.0.0.1,::1")
+            ),
+            cookie_secure=_cookie_secure_mode(env.get("TIERMEM_COOKIE_SECURE", "auto")),
             tokens=_parse_tokens(
                 env.get("TIERMEM_TOKENS", "")
                 or (
@@ -292,6 +316,8 @@ class Config:
             "default_project": self.default_project,
             "default_agent": self.default_agent,
             "allow_localhost": self.allow_localhost,
+            "trusted_proxies": self.trusted_proxies,
+            "cookie_secure": self.cookie_secure,
             "token_count": len(self.tokens),
             "web_auth_enabled": bool(
                 self.web_auth_username and self.web_auth_password and self.web_auth_secret
@@ -381,5 +407,5 @@ class Config:
         tmp.replace(self.settings_path)
         return self.public()
 
-    def replace(self, **changes: Any) -> "Config":
+    def replace(self, **changes: Any) -> Config:
         return replace(self, **changes)

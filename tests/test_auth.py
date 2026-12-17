@@ -1,8 +1,6 @@
 """Auth: public health, localhost trust, remote Bearer enforcement."""
 from __future__ import annotations
 
-import pytest
-
 
 async def test_healthz_is_public(local_client, remote_client):
     async with local_client() as c:

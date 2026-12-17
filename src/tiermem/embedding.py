@@ -6,9 +6,11 @@ working with lexical FTS5/BM25 + time decay + 1-hop knowledge graph scoring.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import httpx
 
@@ -23,12 +25,18 @@ class EmbeddingClient:
         model: str = "BAAI/bge-m3",
         dim: int = 1024,
         timeout: float = 20.0,
+        transport: Any = None,
     ) -> None:
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self.model = model or "BAAI/bge-m3"
         self.dim = int(dim or 0)
         self.timeout = float(timeout or 20.0)
+        self.transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._lock: asyncio.Lock | None = None
+        self._lock_loop: asyncio.AbstractEventLoop | None = None
 
     def reconfigure(
         self,
@@ -69,6 +77,47 @@ class EmbeddingClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
+    def _get_lock(self, loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        async with self._get_lock(loop):
+            client = self._client
+            if client is not None and not client.is_closed and self._client_loop is loop:
+                return client
+            if client is not None:
+                old_loop = self._client_loop
+                self._client = None
+                self._client_loop = None
+                if old_loop is None or not old_loop.is_closed():
+                    try:
+                        await client.aclose()
+                    except Exception:  # noqa: BLE001 - old-loop cleanup is best effort
+                        pass
+            kwargs: dict[str, Any] = {}
+            if self.transport is not None:
+                kwargs["transport"] = self.transport
+            client = httpx.AsyncClient(**kwargs)
+            self._client = client
+            self._client_loop = loop
+            return client
+
+    async def aclose(self) -> None:
+        client = self._client
+        loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        if client is not None and not client.is_closed:
+            if loop is None or not loop.is_closed():
+                try:
+                    await client.aclose()
+                except Exception:  # noqa: BLE001 - shutdown cleanup is best effort
+                    pass
+
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         items = [str(t or "") for t in texts]
         if not self.available or not items:
@@ -76,10 +125,12 @@ class EmbeddingClient:
         url = f"{self.base_url}/embeddings"
         payload = {"model": self.model, "input": items}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, json=payload, headers=self._headers())
-                response.raise_for_status()
-                data = response.json()
+            client = await self._get_client()
+            response = await client.post(
+                url, json=payload, headers=self._headers(), timeout=self.timeout
+            )
+            response.raise_for_status()
+            data = response.json()
             vectors: list[list[float]] = []
             for row in data.get("data", []) or []:
                 vector = [float(x) for x in row.get("embedding", []) or []]

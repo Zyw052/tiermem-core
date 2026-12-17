@@ -6,11 +6,9 @@ import json
 import time
 
 import httpx
-import pytest
 
 from tiermem import write_gate
 from tiermem.compiler import RerankCircuitBreaker, compile_context
-
 
 # --------------------------------------------------------------- write gate
 _SECRET_PREFIX = "s" + "k-"
@@ -161,7 +159,6 @@ async def test_consolidation_routes_borderline_to_candidates(app, config, local_
     config.llm_model = "test-reasoner"
 
     async def handler(request):
-        body = json.loads(request.content.decode("utf-8"))
         content = json.dumps({
             "facts": [
                 {"text": "TierMem 使用 SQLite WAL 模式", "scope": "global", "tags": ["architecture"]},

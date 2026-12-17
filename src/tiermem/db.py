@@ -17,17 +17,21 @@ from __future__ import annotations
 import array
 import hashlib
 import json
+import logging
 import math
 import re
 import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .kg import KnowledgeMixin
+
+logger = logging.getLogger("tiermem.db")
 
 SCOPES = ("global", "project", "agent")
 SCOPE_RANK = {"global": 0, "project": 1, "agent": 2}
@@ -216,9 +220,7 @@ def _normalize_evidence_refs(raw: Any) -> list[Any]:
             parsed = None
         if isinstance(parsed, list):
             items = parsed
-        elif isinstance(parsed, dict):
-            items = [parsed]
-        elif isinstance(parsed, str):
+        elif isinstance(parsed, dict) or isinstance(parsed, str):
             items = [parsed]
         else:
             items = [part.strip() for part in re.split(r"[\n,]+", text) if part.strip()]
@@ -1605,8 +1607,11 @@ class MemoryEngine(KnowledgeMixin):
                 where = f"({base_where}) AND ({acl_sql})"
                 params = [*base_params, *acl_params]
         text = str(query or "").strip()
+        query_vector = list(query_vector or [])
+        has_vec = bool(query_vector)
         rows: list[sqlite3.Row] = []
         lexical: dict[str, float] = {}
+        vector_fallback = False
 
         with self._lock:
             if text and self._fts:
@@ -1633,6 +1638,32 @@ class MemoryEngine(KnowledgeMixin):
                     "ORDER BY created_at DESC LIMIT ?",
                     [*params, like, like, limit * 8],
                 ).fetchall()
+            if not rows and text and has_vec:
+                vector_fallback = True
+                try:
+                    bounded = max(32, min(limit * 16, 400))
+                    candidates = self._conn.execute(
+                        f"SELECT m.* FROM memory m WHERE {where} "
+                        "AND m.embedding IS NOT NULL "
+                        "AND COALESCE(m.embedding_dim,0) > 0 "
+                        "ORDER BY m.updated_at DESC LIMIT ?",
+                        [*params, bounded],
+                    ).fetchall()
+                    ranked_rows: list[tuple[float, sqlite3.Row]] = []
+                    for candidate in candidates:
+                        try:
+                            sim = cosine(
+                                query_vector, unpack_vector(candidate["embedding"])
+                            )
+                        except (TypeError, ValueError, OverflowError):
+                            sim = 0.0
+                        if sim > 0.0:
+                            ranked_rows.append((sim, candidate))
+                    ranked_rows.sort(key=lambda pair: pair[0], reverse=True)
+                    rows = [row for _sim, row in ranked_rows[: max(limit * 8, limit)]]
+                except Exception as exc:  # noqa: BLE001 - semantic fallback is fail-open
+                    rows = []
+                    logger.debug("vector fallback failed (fail-open): %s", exc)
             if not rows and not text:
                 rows = self._conn.execute(
                     f"SELECT m.* FROM memory m WHERE {where} ORDER BY m.created_at DESC LIMIT ?",
@@ -1643,7 +1674,6 @@ class MemoryEngine(KnowledgeMixin):
             self.half_life_days if half_life_days is None else half_life_days
         ) or 30.0
         now = time.time()
-        has_vec = bool(query_vector)
         scored: list[dict[str, Any]] = []
         for index, row in enumerate(rows):
             importance_val = _clamp_importance(
@@ -1657,6 +1687,8 @@ class MemoryEngine(KnowledgeMixin):
             access_bonus = min(0.10, 0.02 * math.log1p(max(0, access_val)))
             if row["id"] in lexical:
                 lex = lexical[row["id"]]
+            elif vector_fallback:
+                lex = 0.0
             else:
                 lex = (1.0 / (1.0 + index)) if text else 0.0
             decay = _decay_value(
@@ -1787,7 +1819,8 @@ class MemoryEngine(KnowledgeMixin):
                     )
             except sqlite3.Error:
                 pass
-        return {"hits": out, "filtered_out": filtered_out, "budget": budget, "acl": acl}
+        return {"hits": out, "filtered_out": filtered_out, "budget": budget,
+                "acl": acl, "vector_fallback": bool(vector_fallback)}
 
     def recall(self, **kwargs: Any) -> list[dict[str, Any]]:
         """Alias for :meth:`search` (MCP ``recall`` terminology)."""

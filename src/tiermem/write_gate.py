@@ -156,7 +156,6 @@ def _det_decision(
 
     tag_set = _tag_set(tags)
     meta = meta if isinstance(meta, dict) else {}
-    lowered = content.casefold()
     durable_tag = bool(tag_set & _CHATTER_ALLOW_TAGS)
     durable_hit = bool(_DURABLE_RE.search(content))
     has_cjk = bool(_CJK_RE.search(content))

@@ -7,7 +7,6 @@ import httpx
 
 from tiermem.db import MemoryEngine
 
-
 P1_COLUMNS = {"visibility", "owner_agent", "team_id", "acl_allowlist_json", "layer"}
 P1_TABLES = {"scopes", "scope_bindings", "agent_loadouts"}
 

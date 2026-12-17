@@ -18,7 +18,8 @@ import asyncio
 import logging
 import re
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import httpx
 
@@ -62,6 +63,57 @@ class RerankCircuitBreaker:
 
 
 _DEFAULT_BREAKERS: dict[str, RerankCircuitBreaker] = {}
+_RERANK_CLIENTS: dict[int, tuple[Any, asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_RERANK_LOCK: asyncio.Lock | None = None
+_RERANK_LOCK_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _rerank_lock(loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+    global _RERANK_LOCK, _RERANK_LOCK_LOOP
+    if _RERANK_LOCK is None or _RERANK_LOCK_LOOP is not loop:
+        _RERANK_LOCK = asyncio.Lock()
+        _RERANK_LOCK_LOOP = loop
+    return _RERANK_LOCK
+
+
+async def _get_rerank_client(transport: Any) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    key = 0 if transport is None else id(transport)
+    async with _rerank_lock(loop):
+        stale = [
+            entry_key for entry_key, (_t, entry_loop, _c) in _RERANK_CLIENTS.items()
+            if entry_loop is not loop
+        ]
+        for entry_key in stale:
+            _transport, entry_loop, old_client = _RERANK_CLIENTS.pop(entry_key)
+            if not old_client.is_closed and (entry_loop is None or not entry_loop.is_closed()):
+                try:
+                    await old_client.aclose()
+                except Exception:  # noqa: BLE001 - stale-loop cleanup is best effort
+                    pass
+        entry = _RERANK_CLIENTS.get(key)
+        if entry is not None:
+            _transport, _entry_loop, client = entry
+            if not client.is_closed:
+                return client
+            _RERANK_CLIENTS.pop(key, None)
+        kwargs: dict[str, Any] = {}
+        if transport is not None:
+            kwargs["transport"] = transport
+        client = httpx.AsyncClient(**kwargs)
+        _RERANK_CLIENTS[key] = (transport, loop, client)
+        return client
+
+
+async def aclose_rerank_clients() -> None:
+    entries = list(_RERANK_CLIENTS.values())
+    _RERANK_CLIENTS.clear()
+    for _transport, entry_loop, client in entries:
+        if not client.is_closed and (entry_loop is None or not entry_loop.is_closed()):
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 - shutdown cleanup is best effort
+                pass
 
 
 def _breaker_for(key: str) -> RerankCircuitBreaker:
@@ -170,10 +222,10 @@ async def _call_rerank(
         "documents": list(documents),
         "top_n": len(documents),
     }
-    async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-        response = await client.post(url, json=payload, headers=headers)
-        response.raise_for_status()
-        data = response.json()
+    client = await _get_rerank_client(transport)
+    response = await client.post(url, json=payload, headers=headers, timeout=timeout)
+    response.raise_for_status()
+    data = response.json()
     results = data.get("results") if isinstance(data, dict) else data
     if not isinstance(results, list) or not results:
         raise ValueError("reranker returned no results")
@@ -434,7 +486,8 @@ async def compile_context(
         should_recall = bool(project_r or entity_hint or not cwd)
         if should_recall and (project_r or entity_hint):
             try:
-                detailed = engine.search_detailed(
+                detailed = await asyncio.to_thread(
+                    engine.search_detailed,
                     tenant_id=tenant_id,
                     project_id=project_r,
                     agent_id=agent_id or "",

@@ -9,13 +9,18 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from . import web_auth
 from .config import Config
+
+logger = logging.getLogger("tiermem.auth")
 
 _LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}
 _PUBLIC_EXACT = {
@@ -27,7 +32,7 @@ _PUBLIC_EXACT = {
 }
 _PROXY_MARKER_HEADERS = ("x-forwarded-for", "x-forwarded-proto", "x-real-ip")
 
-_CURRENT: ContextVar["Identity | None"] = ContextVar("tiermem.identity", default=None)
+_CURRENT: ContextVar[Identity | None] = ContextVar("tiermem.identity", default=None)
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,18 @@ class Identity:
         }
 
 
+def _is_loopback_bind_host(host: Any) -> bool:
+    text = str(host or "").strip().lower()
+    if text in {"localhost", ""}:
+        return True
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
 def current_identity(config: Config) -> Identity:
     identity = _CURRENT.get()
     if identity is not None:
@@ -67,6 +84,14 @@ class AuthMiddleware:
     def __init__(self, app: Callable[..., Awaitable[None]], config: Config) -> None:
         self.app = app
         self.config = config
+        if self.config.allow_localhost and not _is_loopback_bind_host(self.config.host):
+            logger.warning(
+                "SECURITY WARNING: localhost trust (TIERMEM_ALLOW_LOCALHOST=true) is "
+                "enabled while binding to non-loopback host %r; any client that can "
+                "reach this listener may access TierMem without authentication. "
+                "Bind to 127.0.0.1 or set TIERMEM_ALLOW_LOCALHOST=false.",
+                self.config.host,
+            )
 
     @staticmethod
     def _header(scope: dict[str, Any], name: str) -> str:
