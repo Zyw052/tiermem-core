@@ -102,7 +102,42 @@ def _split_host(value: Any) -> tuple[str, str]:
 
 
 def _configured_hosts(config: Config) -> list[str]:
-    return [part.strip() for part in str(config.allowed_hosts or "").split(",") if part.strip()]
+    values = [
+        part.strip().lower()
+        for part in str(config.allowed_hosts or "").split(",")
+        if part.strip()
+    ]
+    return list(dict.fromkeys(values))
+
+
+def _configured_origins(config: Config) -> list[str]:
+    values = [
+        part.strip().lower()
+        for part in str(getattr(config, "allowed_origins", "") or "").split(",")
+        if part.strip()
+    ]
+    return list(dict.fromkeys(values))
+
+
+def _host_literal(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _origin_pattern_variants(entry: str) -> list[str]:
+    value = entry.strip().lower().rstrip("/")
+    if not value:
+        return []
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError:
+        return []
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return []
+    variants = [value]
+    if parsed.port is None and not value.endswith(":*"):
+        variants.append(value + ":*")
+    return variants
 
 
 def host_allowed_for_localhost(config: Config, raw_host: str) -> bool:
@@ -127,11 +162,50 @@ def host_allowed_for_localhost(config: Config, raw_host: str) -> bool:
 
 
 def mcp_allowed_hosts(config: Config) -> list[str]:
-    """Host patterns for the MCP SDK's additional transport guard."""
+    """Host patterns for the MCP SDK's transport DNS-rebinding guard."""
     values = [
         "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*",
-        "[::1]", "[::1]:*", *_configured_hosts(config),
+        "[::1]", "[::1]:*",
     ]
+    for entry in _configured_hosts(config):
+        host, port = _split_host(entry)
+        if not host:
+            continue
+        base = _host_literal(host)
+        if port in {"", "*"}:
+            values.extend([base, f"{base}:*"])
+        else:
+            values.append(f"{base}:{port}")
+    return list(dict.fromkeys(values))
+
+
+def mcp_allowed_origins(config: Config) -> list[str]:
+    """Origin patterns for the MCP SDK's transport DNS-rebinding guard.
+
+    Loopback origins are always allowed. Origins derived from configured
+    ``TIERMEM_ALLOWED_HOSTS`` entries plus explicit ``TIERMEM_ALLOWED_ORIGINS``
+    values let reverse-proxied MCP clients send a matching ``Origin`` header.
+    """
+    values = [
+        "http://localhost", "http://localhost:*",
+        "http://127.0.0.1", "http://127.0.0.1:*",
+        "http://[::1]", "http://[::1]:*",
+        "https://localhost", "https://localhost:*",
+        "https://127.0.0.1", "https://127.0.0.1:*",
+        "https://[::1]", "https://[::1]:*",
+    ]
+    for entry in _configured_hosts(config):
+        host, port = _split_host(entry)
+        if not host:
+            continue
+        base = _host_literal(host)
+        for scheme in ("https", "http"):
+            if port and port != "*":
+                values.append(f"{scheme}://{base}:{port}")
+            else:
+                values.extend([f"{scheme}://{base}", f"{scheme}://{base}:*"])
+    for entry in _configured_origins(config):
+        values.extend(_origin_pattern_variants(entry))
     return list(dict.fromkeys(values))
 
 

@@ -32,7 +32,12 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from . import __version__, web_auth, write_gate
-from .auth import AuthMiddleware, current_identity, mcp_allowed_hosts
+from .auth import (
+    AuthMiddleware,
+    current_identity,
+    mcp_allowed_hosts,
+    mcp_allowed_origins,
+)
 from .compiler import (
     RerankCircuitBreaker,
     aclose_rerank_clients,
@@ -240,6 +245,7 @@ def create_app(config: Config | None = None) -> Any:
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=mcp_allowed_hosts(config),
+            allowed_origins=mcp_allowed_origins(config),
         )
     except Exception:  # pragma: no cover - SDK variant without the option
         security = None

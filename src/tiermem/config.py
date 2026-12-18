@@ -219,6 +219,7 @@ class Config:
     allow_localhost: bool = True
     trusted_proxies: str = "127.0.0.1,::1"
     allowed_hosts: str = ""
+    allowed_origins: str = ""
     cookie_secure: str = "auto"
     tokens: dict[str, dict[str, str]] = field(default_factory=dict)
     web_auth_username: str = ""
@@ -316,6 +317,7 @@ class Config:
                 env.get("TIERMEM_TRUSTED_PROXIES", "127.0.0.1,::1")
             ),
             allowed_hosts=str(env.get("TIERMEM_ALLOWED_HOSTS", "")).strip(),
+            allowed_origins=str(env.get("TIERMEM_ALLOWED_ORIGINS", "")).strip(),
             cookie_secure=_cookie_secure_mode(env.get("TIERMEM_COOKIE_SECURE", "auto")),
             tokens=_parse_tokens(
                 env.get("TIERMEM_TOKENS", "")
@@ -444,6 +446,7 @@ class Config:
             "allow_localhost": self.allow_localhost,
             "trusted_proxies": self.trusted_proxies,
             "allowed_hosts": self.allowed_hosts,
+            "allowed_origins": self.allowed_origins,
             "cookie_secure": self.cookie_secure,
             "token_count": len(self.tokens),
             "web_auth_enabled": bool(

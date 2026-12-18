@@ -369,6 +369,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 
 - **Public routes**: only `/healthz`, `/login`, `/api/web-auth/login`, `/api/web-auth/logout`, `/api/web-auth/me`.
 - **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`), with `TIERMEM_ALLOW_LOCALHOST=true` and a loopback or `TIERMEM_ALLOWED_HOSTS` allow-listed `Host`, get implicit local identity (DNS-rebinding guard). Explicitly setting `false` requires Bearer Tokens everywhere; the Docker image no longer defaults to `false`.
+- **Reverse proxy and MCP Host/Origin checks**: MCP Streamable HTTP / SSE transports enable DNS-rebinding protection and always allow loopback hosts (`127.0.0.1`, `localhost`, `[::1]`, any port). Declare reverse-proxy hostnames via `TIERMEM_ALLOWED_HOSTS` (comma-separated; `host`, `host:*` or `host:port`). Matching `Origin` values are derived automatically from the allowed hosts, and `TIERMEM_ALLOWED_ORIGINS` adds explicit origins; mismatched `Origin` returns `403` and mismatched `Host` returns `421`.
 - **Bearer Tokens**: `TIERMEM_TOKENS` format is `token:tenant[:project[:agent[:user[:team]]]],...`; `TIERMEM_TOKEN` is a single-token shorthand (default tenant). Invalid tokens return `401` with `WWW-Authenticate: Bearer`. Declare public reverse-proxy hostnames via `TIERMEM_ALLOWED_HOSTS`.
 - **Web sessions and CSRF**: enabled when `TIERMEM_WEB_USERNAME`, `TIERMEM_WEB_PASSWORD` and `TIERMEM_WEB_AUTH_SECRET` are all set; the Cookie is an HMAC-signed `HttpOnly; Secure; SameSite=Lax` token; default session is 12 hours, or `TIERMEM_WEB_SESSION_DAYS` (default 30 days) with remember-me; 10 failures per IP in 5 minutes trigger rate limiting. Cookie-authenticated writes require a same-origin `Origin` or `application/json` / `X-Tiermem-Requested-With: XMLHttpRequest`; cross-site `Origin` / `Sec-Fetch-Site` is rejected with `403`.
 - **ACL shadow warning**: the default `TIERMEM_V3_ACL_MODE=shadow` only audits would-be denials and does not enforce isolation; set `TIERMEM_V3_ACL_MODE=enforce` for multi-tenant isolation. Startup logs, `/healthz` and the top of the Web console show a prominent non-enforced warning.
@@ -389,7 +390,8 @@ Environment variables override `data/settings.json` and built-in defaults, and e
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | Default scope: `global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | Default project and agent identity |
 | `TIERMEM_ALLOW_LOCALHOST` | `true` | Trust direct loopback requests (explicit `false` requires Bearer) |
-| `TIERMEM_ALLOWED_HOSTS` | — | Comma-separated allowed `Host` list (reverse proxy/public domains; loopback always allowed) |
+| `TIERMEM_ALLOWED_HOSTS` | — | Comma-separated allowed `Host` list/patterns (reverse proxy/public domains; `host`, `host:*` or `host:port`; loopback always allowed; also used by the MCP transport Host check) |
+| `TIERMEM_ALLOWED_ORIGINS` | — | Comma-separated allowed MCP `Origin` list (e.g. `https://mem.example.com`; when empty, origins are derived from `TIERMEM_ALLOWED_HOSTS` plus loopback) |
 | `TIERMEM_TOKENS` | — | Static bearer token map |
 | `TIERMEM_TOKEN` | — | Single-token shorthand (default tenant) |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web console username and password |

@@ -369,6 +369,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 
 - **公开路由**：仅 `/healthz`、`/login`、`/api/web-auth/login`、`/api/web-auth/logout`、`/api/web-auth/me`。
 - **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`）、`TIERMEM_ALLOW_LOCALHOST=true` 且 `Host` 为回环或 `TIERMEM_ALLOWED_HOSTS` 白名单时，才以本机身份放行（防 DNS Rebinding）。显式设为 `false` 可强制所有请求携带 Bearer Token。Docker 镜像不再默认设置 `false`。
+- **反向代理与 MCP Host/Origin 校验**：MCP Streamable HTTP / SSE 传输层启用 DNS Rebinding 防护，始终允许回环 Host（`127.0.0.1`、`localhost`、`[::1]`，含任意端口）。反向代理域名需通过 `TIERMEM_ALLOWED_HOSTS` 声明（逗号分隔，支持 `host`、`host:*`、`host:port`）；MCP 客户端的 `Origin` 头会自动按允许 Host 派生对应源，也可用 `TIERMEM_ALLOWED_ORIGINS` 显式追加，否则不匹配的 `Origin` 返回 `403`、不匹配的 `Host` 返回 `421`。
 - **Bearer Token**：`TIERMEM_TOKENS` 格式为 `token:tenant[:project[:agent[:user[:team]]]],...`；`TIERMEM_TOKEN` 为单 Token 简写（默认租户）。无效 Token 返回 `401` 与 `WWW-Authenticate: Bearer`。远程公网部署请通过 `TIERMEM_ALLOWED_HOSTS` 声明允许的 `Host`。
 - **Web 会话与 CSRF**：同时配置 `TIERMEM_WEB_USERNAME`、`TIERMEM_WEB_PASSWORD`、`TIERMEM_WEB_AUTH_SECRET` 后启用；Cookie 为 `HttpOnly; Secure; SameSite=Lax` 的 HMAC 签名令牌；默认会话 12 小时，勾选记住登录则使用 `TIERMEM_WEB_SESSION_DAYS`（默认 30 天）；同一 IP 5 分钟内失败 10 次触发限流。Web Cookie 写请求必须同源 `Origin`，或使用 `application/json` / `X-Tiermem-Requested-With: XMLHttpRequest`；跨站 `Origin` / `Sec-Fetch-Site` 将被 `403` 拒绝。
 - **ACL shadow 警告**：默认 `TIERMEM_V3_ACL_MODE=shadow` 只记录“本应拒绝”的审计事件而不执行隔离；多租户隔离请设置 `TIERMEM_V3_ACL_MODE=enforce`。启动日志、`/healthz` 与 Web 控制台顶部会显示醒目的未强制执行提示。
@@ -389,7 +390,8 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | 默认作用域：`global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | 默认项目与 Agent 身份 |
 | `TIERMEM_ALLOW_LOCALHOST` | `true` | 是否信任直连本机回环请求（显式 `false` 时严格要求 Bearer） |
-| `TIERMEM_ALLOWED_HOSTS` | — | 逗号分隔的允许 `Host` 列表（反向代理/公网域名；回环默认允许） |
+| `TIERMEM_ALLOWED_HOSTS` | — | 逗号分隔的允许 `Host` 列表/模式（反向代理/公网域名，支持 `host`、`host:*`、`host:port`；回环默认允许，同时用于 MCP 传输层 Host 校验） |
+| `TIERMEM_ALLOWED_ORIGINS` | — | 逗号分隔的 MCP 允许 `Origin` 列表（如 `https://mem.example.com`；为空时按 `TIERMEM_ALLOWED_HOSTS` 与回环自动派生） |
 | `TIERMEM_TOKENS` | — | 静态 Bearer Token 映射 |
 | `TIERMEM_TOKEN` | — | 单 Token 简写（默认租户） |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web 控制台登录用户名与密码 |
