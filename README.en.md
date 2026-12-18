@@ -1,68 +1,60 @@
-[简体中文](./README.md) | [English](./README.en.md)
+[简体中文](./README.md) | [中文镜像](./README_CN.md) | [English](./README.en.md)
 
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-119%20passed-brightgreen.svg)](#tests)
+[![Tests](https://img.shields.io/badge/tests-140%20passed-brightgreen.svg)](#tests)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![MCP](https://img.shields.io/badge/MCP-streamable--http-6f42c1.svg)](#mcp-tools)
+[![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-tools)
 
 > A standalone, cross-agent shared long-term memory hub for AI agents: one SQLite file delivers hybrid retrieval, a knowledge graph, Option C dual-layer memory, MCP, REST API and a zero-build embedded Web UI.
 
-TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP.
+TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP. **Zero paid API keys**: SQLite + FTS5 (CJK-aware) + knowledge graph + guardrails work out of the box; Embeddings, Reranker and LLM helpers are optional and fail open to the deterministic path.
 
 ## Highlights
 
-- **Cross-agent shared memory**: `global` / `project` / `agent` scopes; wider scopes stay visible to narrower callers, and multiple clients (MCP + REST) share one store.
+- **Cross-agent shared memory**: `global` / `project` / `agent` scopes; wider scopes stay visible to narrower callers, and multiple clients (MCP stdio, Streamable HTTP, SSE and REST) share one store.
 - **Single-file SQLite**: defaults to `data/tiermem.db` in WAL mode; FTS5/BM25 lexical search with CJK character segmentation; no external vector database.
 - **Optional semantic retrieval**: OpenAI-compatible Embeddings (default model `BAAI/bge-m3`, stored as float32 BLOBs, pure-Python cosine) and an optional Reranker (default `BAAI/bge-reranker-v2-m3`).
 - **Knowledge graph**: bi-temporal directed facts (`kg_entities` + `kg_edges`, `valid_from` / `valid_until`), entity impact analysis and 1-hop graph-boosted recall.
-- **Guardrails first**: `global` / `project` / `entity` scoped guardrails are always pinned first and never truncated when compiling context.
+- **Guardrails first**: `global` / `project` / `entity` scoped guardrails are always pinned first and never truncated when compiling context; unbound project/cwd calls still recall global and hinted entity memories while keeping relevant guardrails.
 - **Option C dual-layer memory**:
   - **Layer 1 Write Gate** (`POST /api/write-gate`, or `gate=true` on `remember` / `ingest_turn`): deterministic rules first, optional LLM refinement; returns `accept` / `candidate` / `reject`; secrets and credentials are never sent to external models.
   - **Layer 2 Context Compile** (`POST /api/context/compile`): pinned guardrails → BM25 + Vector + KG → deterministic rank + MMR → optional Reranker with hard timeout and circuit breaker; typically ~1.2s with a 2.1s hard budget and fail-open fallback.
 - **Auditable governance**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
-- **Engineer-friendly**: optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
-- **Verified**: 119 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, HTTP MockTransport; no external gateway or model callbacks).
+- **Engineer-friendly**: MCP stdio / Streamable HTTP / SSE, Docker (cloud `PORT` aware), CNB cloud-native one-click trial, optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
+- **Verified**: 140 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks).
 
 ## Architecture Overview
 
-```mermaid
-flowchart TD
-    CLIENT["MCP Clients and REST Callers"] --> MCP["MCP Transports: /mcp Streamable HTTP, /sse legacy, /messages/"]
-    CLIENT --> REST["REST API and Embedded Web UI: /api/*, /v1/*, /"]
+![TierMem Core architecture](./docs/architecture.svg)
 
-    REST --> WG["Layer 1 Write Gate: POST /api/write-gate and gate=true on remember or ingest_turn"]
-    WG -->|"accept"| LIVE["Live Memory: memory, memory_fts, memory_evidence"]
-    WG -->|"candidate"| CAND["Candidate Queue: memory_candidates pending"]
-    WG -->|"reject"| DROP["Drop: secret, chatter or transient"]
-
-    CAND -->|"review_candidate approve"| LIVE
-    MCP --> LIVE
-    MCP --> KG["Knowledge Graph: kg_entities and kg_edges bi-temporal"]
-    MCP --> GR["Guardrails: guardrails scoped by global / project / entity"]
-    REST --> KG
-    REST --> GR
-
-    REST --> CC["Layer 2 Context Compile: POST /api/context/compile"]
-    CC --> G1["1. Scope binding resolution + Guardrails pinned first"]
-    G1 --> G2["2. BM25 + BGE-M3 vector + 1-hop KG recall"]
-    G2 --> G3["3. Deterministic rank + MMR diversity"]
-    G3 --> G4["4. Optional Reranker: hard timeout + circuit breaker"]
-    G4 --> PACK["Compact Context Pack: guardrails first, memories next, edges last"]
-    LIVE --> G2
-    LIVE --> G3
-    KG --> G2
-    GR --> G1
-    PACK -->|"fail-open, 2.1s hard budget, ~1.2s typical"| CLIENT
-```
+Core flow: clients enter through the protocol and auth layer via MCP or REST; writes pass Layer 1 Write Gate (secrets rejected, borderline items go to candidate review); reads pass Layer 2 Context Compile (guardrails pinned first, BM25 + optional vector + 1-hop KG, deterministic rank and MMR, optional reranker with hard timeout and circuit breaker). Any unavailable external dependency fails open to deterministic retrieval.
 
 ## 30-Second Quickstart
 
-### 1. Environment Template
+### Zero Paid API Keys, One-Command Startup
 
-Save the following as a local `tiermem.env` file (`chmod 600`, never commit it; the repo `.gitignore` ignores `tiermem.env*`). All paths and domains are generic placeholders; replace them for your environment.
+The default setup only needs SQLite + FTS5 + KG. No paid API key, env file or external database is required:
+
+```bash
+# Run immediately from GitHub with uvx (no clone or manual virtualenv)
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --host 127.0.0.1 --port 8765
+
+# After PyPI release (package pending release):
+# uvx --from tiermem-core tiermem-mcp --host 127.0.0.1 --port 8765
+# uvx --from tiermem-core tiermem --host 127.0.0.1 --port 8765
+
+# Local MCP stdio mode (SQLite persists on the local machine)
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transport stdio
+```
+
+Open `http://127.0.0.1:8765/` for the embedded console; `GET /healthz` is the public health probe.
+
+### 1. Environment Template (All Optional)
+
+Save the following as a local `tiermem.env` file (`chmod 600`, never commit it; the repo `.gitignore` ignores `tiermem.env*`). You can also start without any env file; Embedding / Reranker / LLM are optional enhancements. All paths and domains are generic placeholders; replace them for your environment.
 
 ```bash
 # tiermem.env -- local only, mode 600
@@ -71,11 +63,11 @@ TIERMEM_PORT=8765
 # Static bearer token map: token:tenant[:project[:agent[:user[:team]]]], comma-separated
 TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
 
-# Optional: OpenAI-compatible Embedding endpoint
-TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
-TIERMEM_EMBED_MODEL=BAAI/bge-m3
-TIERMEM_EMBED_DIM=1024
-TIERMEM_EMBED_API_KEY=change-me
+# Optional: OpenAI-compatible Embedding endpoint (works fully offline without it: SQLite + FTS5 + KG)
+# TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
+# TIERMEM_EMBED_MODEL=BAAI/bge-m3
+# TIERMEM_EMBED_DIM=1024
+# TIERMEM_EMBED_API_KEY=change-me
 
 # Optional: Reranker endpoint
 # TIERMEM_RERANK_BASE_URL=https://rerank.example.com/v1
@@ -105,14 +97,26 @@ cd tiermem-core
 python3 -m venv .venv
 .venv/bin/pip install -e ".[test]"
 
-set -a; . ./tiermem.env; set +a
+# HTTP mode serves /mcp (Streamable HTTP), /sse, REST API and Web UI
 .venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+# Alternative: .venv/bin/tiermem --host 127.0.0.1 --port 8765
 # Alternative: .venv/bin/uvicorn tiermem.server:app --host 0.0.0.0 --port 8765
+
+# Local MCP stdio mode (no HTTP port)
+.venv/bin/tiermem-mcp --transport stdio
 ```
 
-Open `http://127.0.0.1:8765/` for the embedded console; `GET /healthz` is the public health probe.
+In HTTP mode open `http://127.0.0.1:8765/` for the embedded console; `GET /healthz` is the public health probe. `--transport stdio` serves MCP over stdin/stdout and persists queries and writes to local SQLite.
 
-### 3. Optional: systemd Deployment (Generic Example)
+### 3. Optional: CNB.cool Cloud-Native One-Click Trial
+
+The repository ships `.cnb.yml` (`$: vscode:` cloud-native workspace) and `scripts/seed_demo.py`: starting the CNB workspace installs TierMem, seeds fictional generic developer demo data and starts `http://127.0.0.1:8765/` for the Web UI and MCP trial. You can preview the demo data locally:
+
+```bash
+.venv/bin/python scripts/seed_demo.py
+```
+
+### 4. Optional: systemd Deployment (Generic Example)
 
 ```ini
 [Unit]
@@ -140,7 +144,7 @@ WantedBy=multi-user.target
 
 For public access, put it behind an HTTPS reverse proxy, for example exposing `https://mem.example.com/mcp`, and always require `Authorization: Bearer <token>`.
 
-### 4. Optional: Docker Deployment (Generic Example)
+### 5. Optional: Docker Deployment (Generic Example)
 
 ```bash
 docker build -t tiermem-core .
@@ -148,16 +152,17 @@ docker run -d --name tiermem-core \
   -p 127.0.0.1:8421:8421 \
   -v tiermem-data:/data \
   -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
-  -e TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1 \
-  -e TIERMEM_EMBED_MODEL=BAAI/bge-m3 \
-  -e TIERMEM_EMBED_API_KEY=change-me \
   tiermem-core
 curl -fsS http://127.0.0.1:8421/healthz
 ```
 
-The image sets `TIERMEM_DATA_DIR=/data`, `TIERMEM_DB_PATH=/data/tiermem.db`, `TIERMEM_HOST=0.0.0.0` and `TIERMEM_PORT=8421`; mount `/data` for persistence.
+- The image sets `TIERMEM_DATA_DIR=/data`, `TIERMEM_DB_PATH=/data/tiermem.db`, `TIERMEM_HOST=0.0.0.0`, `TIERMEM_PORT=8421` and defaults to `TIERMEM_ALLOW_LOCALHOST=false` (Bearer token required, avoiding permissive localhost trust in containers).
+- A platform-injected `PORT` overrides `TIERMEM_PORT`, falling back to `8421` when unset (for Cloud Run / Fly / regional container platforms).
+- Mount `/data` for persistence; Embedding / Reranker / LLM are optional enhancements.
 
 ## Connect an MCP Client
+
+### Streamable HTTP / SSE
 
 Minimal `mcp_config.json` example (replace with your HTTPS endpoint for remote deployments):
 
@@ -179,6 +184,57 @@ Minimal `mcp_config.json` example (replace with your HTTPS endpoint for remote d
 - Legacy SSE clients can use `"type": "sse"` with the `/sse` endpoint.
 - Only `/healthz`, `/login` and `/api/web-auth/*` are public; `/mcp`, `/sse` and `/messages/` require a Bearer Token for remote or proxied access.
 
+### Local STDIO (Including ModelScope MCP Plaza Config)
+
+Local clients can launch TierMem over stdio; the SQLite file persists locally:
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/Zyw052/tiermem-core.git", "tiermem-mcp", "--transport", "stdio"],
+      "env": {
+        "TIERMEM_DB_PATH": "/absolute/path/to/tiermem.db"
+      }
+    }
+  }
+}
+```
+
+After the PyPI release, switch `args` to `["--from", "tiermem-core", "tiermem-mcp", "--transport", "stdio"]` (PyPI package pending release).
+
+**ModelScope MCP Plaza notes**:
+
+- The “quick create from GitHub” flow parses a STDIO config block from the root `README.md`; after PyPI release the concise form `{"command":"uvx","args":["--from","tiermem-core","tiermem-mcp","--transport","stdio"]}` is recommended (JSON must not contain comments).
+- ModelScope Hosted runs on Alibaba Cloud Function Compute (stateless serverless instances), so **local SQLite files are not guaranteed to persist** across cold starts or replicas. Use TierMem as **local-only** STDIO, or reverse-proxy a self-hosted persistent backend over StreamableHTTP:
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "type": "streamable_http",
+      "url": "https://mem.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+## Comparison with Similar Tools
+
+| Dimension | TierMem Core | Mem0 | Zep | Letta | Local Markdown |
+|---|---|---|---|---|---|
+| Runtime | Single process + single SQLite file, built-in MCP/REST/Web UI | Memory library or hosted service | Dedicated memory server | Full agent runtime/server | Local text files |
+| External dependencies | None (FTS5 built into SQLite; vectors/LLM optional) | Typically a vector store or hosted models | Typically server and persistent storage | Typically server and persistent storage | None |
+| Retrieval and governance | BM25 + optional vector + KG + guardrails + candidate review + audit | Focused on memory extraction and retrieval | Focused on temporal dialogue memory and graph retrieval | Focused on agent state and memory | Manual or external tooling |
+| Data location | Local single file by default | Depends on deployment | Depends on deployment | Depends on deployment | Local |
+| Best for | Shared auditable long-term memory across agents, light deployment | Embedded app memory | Temporal dialogue memory | Full agent platforms | Light notes/prompts |
+
+> This is a structural comparison as of 2026-12; see each project's official documentation for current capabilities and deployment options.
+
 ## Core Concepts
 
 - **Scopes**: `global` (whole tenant), `project` (same project), `agent` (same project + agent). Wider scopes are always visible to narrower callers.
@@ -190,7 +246,7 @@ Minimal `mcp_config.json` example (replace with your HTTPS endpoint for remote d
 
 ## MCP Tools
 
-The server registers 13 MCP tools (available on `/mcp` Streamable HTTP and the legacy `/sse` endpoints):
+The server registers 13 MCP tools (available on `/mcp` Streamable HTTP, the legacy `/sse` endpoints, and `--transport stdio`):
 
 | Tool | Parameters (with defaults) | Description |
 |---|---|---|
@@ -305,11 +361,12 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 ## Authentication and Security
 
 - **Public routes**: only `/healthz`, `/login`, `/api/web-auth/login`, `/api/web-auth/logout`, `/api/web-auth/me`.
-- **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`) are trusted by default when `TIERMEM_ALLOW_LOCALHOST=true`. Set it to `false` to require Bearer Tokens everywhere.
+- **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`) are trusted by default when `TIERMEM_ALLOW_LOCALHOST=true`. Set it to `false` to require Bearer Tokens everywhere (the Docker image defaults to `false`).
 - **Bearer Tokens**: `TIERMEM_TOKENS` format is `token:tenant[:project[:agent[:user[:team]]]],...`; `TIERMEM_TOKEN` is a single-token shorthand (default tenant). Invalid tokens return `401` with `WWW-Authenticate: Bearer`.
 - **Web sessions**: enabled when `TIERMEM_WEB_USERNAME`, `TIERMEM_WEB_PASSWORD` and `TIERMEM_WEB_AUTH_SECRET` are all set; the Cookie is an HMAC-signed `HttpOnly; Secure; SameSite=Lax` token; default session is 12 hours, or `TIERMEM_WEB_SESSION_DAYS` (default 30 days) with remember-me; 10 failures per IP in 5 minutes trigger rate limiting.
 - **Secret hygiene**: the Write Gate detects and rejects common plaintext secrets/credentials and never sends secrets to external models; `tiermem.env` and `data/` are never committed; `data/settings.json` is written with mode `600`.
 - **Data operations**: `/api/backup` uses online SQLite `VACUUM INTO`; GC only sets `valid_until` / `archived` and never hard-deletes.
+- See [SECURITY.md](./SECURITY.md) for the disclosure process.
 
 ## Configuration
 
@@ -319,11 +376,11 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 |---|---|---|
 | `TIERMEM_DATA_DIR` | `./data` | Data directory (git-ignored) |
 | `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite database path |
-| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | Bind address and port |
+| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | Bind address and port (container `PORT` env wins) |
 | `TIERMEM_DEFAULT_TENANT` | `default` | Default tenant |
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | Default scope: `global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | Default project and agent identity |
-| `TIERMEM_ALLOW_LOCALHOST` | `true` | Trust direct loopback requests |
+| `TIERMEM_ALLOW_LOCALHOST` | `true` (Docker image: `false`) | Trust direct loopback requests |
 | `TIERMEM_TOKENS` | — | Static bearer token map |
 | `TIERMEM_TOKEN` | — | Single-token shorthand (default tenant) |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web console username and password |
@@ -343,7 +400,7 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 | `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker endpoint and key |
 | `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker model |
 | `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker timeout in ms (50–2000) |
-| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `300` | Embedding timeout during compile in ms (50–1500) |
+| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `1500` | Embedding timeout during compile in ms (50–1500) |
 | `TIERMEM_COMPILE_MAX_TOTAL_MS` | `2000` | Total compile budget in ms (200–2100, internal cap 2.09s) |
 | `TIERMEM_WRITE_GATE_LLM_BASE_URL` / `MODEL` / `API_KEY` | — | Optional Write Gate LLM refinement config |
 | `TIERMEM_WRITE_GATE_LLM_TIMEOUT` | `8.0` | Write Gate LLM timeout (seconds) |
@@ -351,6 +408,9 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 ## Helper Commands
 
 ```bash
+# Seed fictional demo data for the Web UI and MCP trial
+.venv/bin/python scripts/seed_demo.py
+
 # Idempotently seed generic scopes and agent loadouts without overwriting existing policies
 .venv/bin/tiermem-seed-policies --db-path ./data/tiermem.db
 
@@ -368,7 +428,12 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 .venv/bin/python -m pytest -q
 ```
 
-There are currently **119** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn and `httpx.MockTransport`; no external model or notification gateway is called.
+There are currently **140** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn, a real stdio subprocess and `httpx.MockTransport`; no external model or notification gateway is called.
+
+## Contributing and Security
+
+- Contribution guide: [CONTRIBUTING.md](./CONTRIBUTING.md).
+- Security policy: [SECURITY.md](./SECURITY.md).
 
 ## License
 

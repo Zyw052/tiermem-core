@@ -154,7 +154,7 @@ class Config:
     rerank_api_key: str = ""
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
     rerank_timeout_ms: int = 1000
-    compile_embed_timeout_ms: int = 300
+    compile_embed_timeout_ms: int = 1500
     compile_max_total_ms: int = 2000
     write_gate_llm_base_url: str = ""
     write_gate_llm_model: str = ""
@@ -276,8 +276,8 @@ class Config:
             ),
             compile_embed_timeout_ms=_clamp(
                 _int(
-                    pick("compile_embed_timeout_ms", "TIERMEM_COMPILE_EMBED_TIMEOUT_MS", 300),
-                    300,
+                    pick("compile_embed_timeout_ms", "TIERMEM_COMPILE_EMBED_TIMEOUT_MS", 1500),
+                    1500,
                 ),
                 50, 1500,
             ),

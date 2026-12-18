@@ -1,0 +1,9 @@
+$:
+  vscode:
+    - services: [vscode]
+      docker:
+        image: python:3.12
+      stages:
+        - pip install --no-cache-dir -e ".[test]"
+        - python scripts/seed_demo.py
+        - (nohup tiermem-mcp --host 0.0.0.0 --port 8765 > /tmp/tiermem-demo.log 2>&1 &)

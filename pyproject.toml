@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,9 +8,25 @@ version = "1.0.0"
 description = "Standalone single-file SQLite long-term memory hub for AI agents with MCP, REST and Web UI"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "TierMem Contributors" }]
 keywords = ["mcp", "agent-memory", "rag", "knowledge-graph", "reranker", "sqlite", "ai-agent", "long-term-memory", "fts5"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "mcp>=1.10,<2",
     "starlette>=0.37",
@@ -22,6 +38,7 @@ dependencies = [
 test = ["pytest>=8", "pytest-asyncio>=0.23"]
 
 [project.scripts]
+tiermem = "tiermem.__main__:main"
 tiermem-mcp = "tiermem.__main__:main"
 tiermem-seed-policies = "tiermem.policies:main"
 
@@ -29,6 +46,7 @@ tiermem-seed-policies = "tiermem.policies:main"
 Homepage = "https://github.com/Zyw052/tiermem-core"
 Repository = "https://github.com/Zyw052/tiermem-core"
 Issues = "https://github.com/Zyw052/tiermem-core/issues"
+Documentation = "https://github.com/Zyw052/tiermem-core#readme"
 
 [tool.setuptools.packages.find]
 where = ["src"]

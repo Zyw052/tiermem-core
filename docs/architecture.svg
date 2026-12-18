@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" role="img" aria-labelledby="title desc">
+  <title id="title">TierMem Core Architecture</title>
+  <desc id="desc">Clients connect through MCP stdio, Streamable HTTP, SSE or the REST/Web UI to a single process with write gate, context compiler, SQLite + FTS5 memory, knowledge graph and guardrails. Embedding, reranker and LLM are optional and fail-open.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #16213e; stroke: #334155; stroke-width: 1.5; }
+      .panel-soft { fill: #1b2a4a; stroke: #3b4d6b; stroke-width: 1.5; }
+      .client { fill: #1e3a5f; stroke: #4f86c6; stroke-width: 1.5; }
+      .mcp { fill: #2a2350; stroke: #8b7ad8; stroke-width: 1.5; }
+      .core { fill: #123c3a; stroke: #2dd4bf; stroke-width: 1.5; }
+      .store { fill: #3a2a1b; stroke: #f59e0b; stroke-width: 1.5; }
+      .optional { fill: #2b1d3a; stroke: #c084fc; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .title { fill: #f8fafc; font: 700 20px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .heading { fill: #e2e8f0; font: 700 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .label { fill: #e2e8f0; font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .sub { fill: #94a3b8; font: 400 11px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .arrow { stroke: #64748b; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .arrow-core { stroke: #2dd4bf; stroke-width: 1.6; fill: none; marker-end: url(#arrow-core); }
+      .arrow-opt { stroke: #c084fc; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-opt); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrow-core" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrow-opt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#c084fc"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="1200" height="640" rx="18"/>
+  <text class="title" x="36" y="44">TierMem Core — single-process long-term memory hub</text>
+  <text class="sub" x="36" y="66">One SQLite file · MCP stdio / Streamable HTTP / SSE · REST + embedded Web UI · zero required API keys</text>
+
+  <!-- Clients -->
+  <rect class="client" x="36" y="100" width="210" height="72" rx="10"/>
+  <text class="label" x="52" y="128">MCP Clients</text>
+  <text class="sub" x="52" y="146">stdio · /mcp · /sse</text>
+
+  <rect class="client" x="36" y="190" width="210" height="72" rx="10"/>
+  <text class="label" x="52" y="218">REST Callers</text>
+  <text class="sub" x="52" y="236">/api/* · /v1/* · API tokens</text>
+
+  <rect class="client" x="36" y="280" width="210" height="72" rx="10"/>
+  <text class="label" x="52" y="308">Embedded Web UI</text>
+  <text class="sub" x="52" y="326">zero-build console · /login</text>
+
+  <rect class="client" x="36" y="370" width="210" height="72" rx="10"/>
+  <text class="label" x="52" y="398">Docker / CNB / uvx</text>
+  <text class="sub" x="52" y="416">one-command startup</text>
+
+  <!-- Entry / protocol layer -->
+  <rect class="mcp" x="292" y="100" width="230" height="112" rx="10"/>
+  <text class="heading" x="308" y="128">Protocol &amp; Auth Layer</text>
+  <text class="sub" x="308" y="148">MCP tools (13) · REST routes</text>
+  <text class="sub" x="308" y="166">Bearer tokens / localhost policy</text>
+  <text class="sub" x="308" y="184">Web session cookies · /healthz</text>
+
+  <rect class="mcp" x="292" y="228" width="230" height="112" rx="10"/>
+  <text class="heading" x="308" y="256">Write Gate (Layer 1)</text>
+  <text class="sub" x="308" y="276">deterministic rules first</text>
+  <text class="sub" x="308" y="294">accept → live · candidate → review</text>
+  <text class="sub" x="308" y="312">secrets rejected, never sent out</text>
+
+  <rect class="mcp" x="292" y="356" width="230" height="132" rx="10"/>
+  <text class="heading" x="308" y="384">Context Compiler (Layer 2)</text>
+  <text class="sub" x="308" y="404">guardrails pinned first, never cut</text>
+  <text class="sub" x="308" y="422">BM25 + optional vector + 1-hop KG</text>
+  <text class="sub" x="308" y="440">deterministic rank + MMR</text>
+  <text class="sub" x="308" y="458">optional reranker, hard timeout</text>
+  <text class="sub" x="308" y="476">&lt; 2.1 s budget · fail-open</text>
+
+  <!-- Core storage -->
+  <rect class="core" x="572" y="100" width="300" height="152" rx="10"/>
+  <text class="heading" x="588" y="128">Memory Store — SQLite + FTS5</text>
+  <text class="sub" x="588" y="150">memory · memory_fts (CJK char split)</text>
+  <text class="sub" x="588" y="168">bi-temporal supersede via valid_until</text>
+  <text class="sub" x="588" y="186">evidence_refs · revision · mutation_log</text>
+  <text class="sub" x="588" y="204">candidate review queue</text>
+  <text class="sub" x="588" y="222">audit_log · WAL mode · online backup</text>
+
+  <rect class="store" x="572" y="272" width="300" height="112" rx="10"/>
+  <text class="heading" x="588" y="300">Knowledge Graph</text>
+  <text class="sub" x="588" y="320">kg_entities + kg_edges</text>
+  <text class="sub" x="588" y="338">directed bi-temporal facts</text>
+  <text class="sub" x="588" y="356">1–2 hop entity impact</text>
+
+  <rect class="store" x="572" y="404" width="300" height="112" rx="10"/>
+  <text class="heading" x="588" y="432">Guardrails</text>
+  <text class="sub" x="588" y="452">global / project / entity scopes</text>
+  <text class="sub" x="588" y="470">hard rules always top-pinned</text>
+  <text class="sub" x="588" y="488">hit counters + audit trail</text>
+
+  <!-- Optional external services -->
+  <rect class="optional" x="916" y="100" width="248" height="86" rx="10"/>
+  <text class="heading" x="932" y="128">Embedding (optional)</text>
+  <text class="sub" x="932" y="148">OpenAI-compatible endpoint</text>
+  <text class="sub" x="932" y="166">float32 BLOB · pure-Python cosine</text>
+
+  <rect class="optional" x="916" y="204" width="248" height="86" rx="10"/>
+  <text class="heading" x="932" y="232">Reranker (optional)</text>
+  <text class="sub" x="932" y="252">reorder only · hard timeout</text>
+  <text class="sub" x="932" y="270">circuit breaker · fail-open</text>
+
+  <rect class="optional" x="916" y="308" width="248" height="86" rx="10"/>
+  <text class="heading" x="932" y="336">LLM helpers (optional)</text>
+  <text class="sub" x="932" y="356">write-gate refine · N-turn digest</text>
+  <text class="sub" x="932" y="374">unavailable → deterministic path</text>
+
+  <!-- Flow arrows -->
+  <path class="arrow" d="M 246 136 L 292 136"/>
+  <path class="arrow" d="M 246 226 L 292 226"/>
+  <path class="arrow" d="M 246 316 L 292 316"/>
+  <path class="arrow-core" d="M 522 156 L 572 156"/>
+  <path class="arrow" d="M 407 212 L 407 228"/>
+  <path class="arrow" d="M 522 300 L 572 328"/>
+  <path class="arrow" d="M 522 400 L 572 180"/>
+  <path class="arrow-core" d="M 872 150 L 916 143"/>
+  <path class="arrow-opt" d="M 872 176 L 916 160"/>
+  <path class="arrow-opt" d="M 872 328 L 916 336"/>
+  <path class="arrow-opt" d="M 522 420 L 916 250"/>
+  <path class="arrow-core" d="M 572 340 L 522 430"/>
+  <path class="arrow-core" d="M 572 440 L 522 440"/>
+
+  <!-- Legend -->
+  <rect class="panel-soft" x="36" y="536" width="1128" height="74" rx="10"/>
+  <text class="heading" x="56" y="564">Key Properties</text>
+  <text class="sub" x="56" y="586">· Single SQLite file, no external vector DB / Redis / PostgreSQL / numpy required</text>
+  <text class="sub" x="350" y="586">· Guardrails always pinned and never truncated</text>
+  <text class="sub" x="680" y="586">· Optional cloud models fail open to deterministic retrieval</text>
+  <text class="sub" x="1000" y="586">· Bi-temporal history kept</text>
+</svg>

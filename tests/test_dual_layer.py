@@ -9,6 +9,7 @@ import httpx
 
 from tiermem import write_gate
 from tiermem.compiler import RerankCircuitBreaker, compile_context
+from tiermem.config import Config
 
 # --------------------------------------------------------------- write gate
 _SECRET_PREFIX = "s" + "k-"
@@ -253,6 +254,94 @@ async def test_compiler_unbound_cwd_skips_default_project_memories(engine):
     assert result["memories"] == []
     assert "noise default project memory" not in result["pack_text"]
     assert result["pack_text"].startswith("Guardrail[hard]: G global keep")
+
+
+async def test_compiler_unbound_recalls_global_and_hinted_entity_memories(engine):
+    engine.remember(
+        tenant_id="default",
+        project_id="default",
+        scope="project",
+        text="noise default project memory",
+        agent_id="",
+    )
+    engine.remember(
+        tenant_id="default",
+        project_id="other",
+        scope="global",
+        text="Global decision: sqlite wal for us1 workloads",
+        tags=["decision"],
+        dedupe_key="global-us1-decision",
+    )
+    engine.remember(
+        tenant_id="default",
+        project_id="other",
+        scope="project",
+        text="us-1 project is read-only for audits",
+        entity="us-1",
+        attr="policy",
+        val="read-only",
+        source_ref="doc:us1",
+    )
+    engine.add_guardrail(tenant_id="default", rule="G global keep", severity="hard")
+    engine.add_guardrail(
+        tenant_id="default", rule="G us-1 do not touch production", project="us-1", severity="hard"
+    )
+    result = await compile_context(
+        engine,
+        tenant_id="default",
+        cwd="/tmp/unbound-workdir",
+        project_id="",
+        prompt="audit us1 workload constraints",
+    )
+    assert result["mode"] == "compiled"
+    lines = result["pack_text"].splitlines()
+    guardrail_lines = [line for line in lines if line.startswith("Guardrail[")]
+    assert any("G global keep" in line for line in guardrail_lines)
+    assert any("G us-1 do not touch production" in line for line in guardrail_lines)
+    assert lines[: len(guardrail_lines)] == guardrail_lines
+    texts = [item.get("text", "") for item in result["memories"]]
+    assert any("Global decision" in text for text in texts)
+    assert any("read-only for audits" in text for text in texts)
+    assert all("noise default project memory" not in text for text in texts)
+    assert "noise default project memory" not in result["pack_text"]
+
+
+def test_compile_embed_timeout_defaults_to_1500(tmp_path):
+    cfg = Config.load(root=None, data_dir=tmp_path / "data", env={})
+    assert cfg.compile_embed_timeout_ms == 1500
+    override = Config.load(
+        root=None,
+        data_dir=tmp_path / "data",
+        env={"TIERMEM_COMPILE_EMBED_TIMEOUT_MS": "750"},
+    )
+    assert override.compile_embed_timeout_ms == 750
+
+
+async def test_compiler_default_embed_timeout_fails_open_within_budget(engine):
+    _setup_project(engine)
+
+    class SlowEmbedder:
+        available = True
+
+        async def embed_one(self, text):
+            await asyncio.sleep(3.0)
+            return [0.1, 0.2]
+
+    started = time.monotonic()
+    result = await compile_context(
+        engine,
+        tenant_id="default",
+        project_id="proj",
+        prompt="memory",
+        embedder=SlowEmbedder(),
+        max_total_ms=500,
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.2
+    assert result["mode"] == "compiled"
+    assert "embed_timeout" in result["fallback_reason"]
+    assert result["latency_ms"] < 1500
+    assert result["pack_text"].splitlines()[0].startswith("Guardrail[hard]")
 
 
 async def test_compiler_rerank_reorders_memories(engine):

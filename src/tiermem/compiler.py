@@ -151,6 +151,131 @@ def _memory_text(item: dict[str, Any]) -> str:
     return str(item.get("val") or item.get("text") or "").strip()
 
 
+_COMPACT_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff]+")
+
+
+def _compact_key(value: Any) -> str:
+    return _COMPACT_RE.sub("", str(value or "").lower())
+
+
+def _key_mentioned(
+    candidate: Any, prompt_lower: str, prompt_tokens: set[str], compact_prompt: str
+) -> bool:
+    key = _norm_key(candidate)
+    if not key:
+        return False
+    if key in prompt_tokens or key in prompt_lower:
+        return True
+    compact = _compact_key(key)
+    return len(compact) >= 3 and compact in compact_prompt
+
+
+def _entity_candidates_locked(engine: Any, tenant_id: str) -> list[str]:
+    mem_rows = engine._conn.execute(
+        "SELECT DISTINCT entity FROM memory WHERE tenant_id=? AND deleted=0"
+        " AND valid_until IS NULL AND COALESCE(archived,0)=0"
+        " AND COALESCE(entity,'')<>'' LIMIT 200",
+        (tenant_id,),
+    ).fetchall()
+    kg_rows = engine._conn.execute(
+        "SELECT canonical_key FROM kg_entities"
+        " WHERE COALESCE(canonical_key,'')<>'' LIMIT 500"
+    ).fetchall()
+    return [str(row[0]) for row in mem_rows] + [str(row[0]) for row in kg_rows]
+
+
+def _prompt_entity_seeds(
+    engine: Any, tenant_id: str, query_text: str, entity_hint: str = ""
+) -> set[str]:
+    seeds: set[str] = set()
+    hint = _norm_key(entity_hint)
+    if hint:
+        seeds.add(hint)
+    if not query_text:
+        return seeds
+    prompt_lower = query_text.lower()
+    prompt_tokens = {tok.lower() for tok in _WORD_RE.findall(query_text)}
+    compact_prompt = _compact_key(query_text)
+    try:
+        with engine._lock:
+            candidates = _entity_candidates_locked(engine, tenant_id)
+    except Exception:  # noqa: BLE001 - hint inference is best effort
+        candidates = []
+    for candidate in candidates:
+        if _key_mentioned(candidate, prompt_lower, prompt_tokens, compact_prompt):
+            seeds.add(_norm_key(candidate))
+    seeds.discard("")
+    return seeds
+
+
+def _entity_memory_hits(
+    engine: Any,
+    *,
+    tenant_id: str,
+    entity_seeds: set[str],
+    acl_agent_id: str | None,
+    team_id: str,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    if not entity_seeds:
+        return []
+    seeds = sorted(entity_seeds)
+    placeholders = ",".join("?" for _ in seeds)
+    sql = (
+        "SELECT m.* FROM memory m WHERE m.deleted=0 AND m.valid_until IS NULL"
+        " AND COALESCE(m.archived,0)=0 AND m.tenant_id=?"
+        f" AND m.entity IN ({placeholders})"
+    )
+    params: list[Any] = [tenant_id, *seeds]
+    try:
+        if engine.acl_mode == "enforce":
+            policy = engine.agent_policy(str(acl_agent_id or ""))
+            acl_sql, acl_params = engine._acl_predicate(policy, team_id)
+            sql += f" AND ({acl_sql})"
+            params = [*params, *acl_params]
+        sql += " ORDER BY COALESCE(m.importance,0.5) DESC, m.updated_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 50)))
+        with engine._lock:
+            rows = engine._conn.execute(sql, params).fetchall()
+    except Exception:  # noqa: BLE001 - entity recall is fail-open
+        return []
+    return [
+        engine._row_to_item(row, score=0.9, score_breakdown={"entity_hint": 1.0})
+        for row in rows
+    ]
+
+
+def _enrich_unbound_guardrail_rows_locked(
+    engine: Any, tenant_id: str, base_rows: list[Any], query_text: str
+) -> list[Any]:
+    if not query_text:
+        return list(base_rows)
+    base_ids = {row["id"] for row in base_rows}
+    prompt_lower = query_text.lower()
+    prompt_tokens = {tok.lower() for tok in _WORD_RE.findall(query_text)}
+    compact_prompt = _compact_key(query_text)
+    all_rows = engine._query_active_guardrails_locked(
+        tenant_id, scope="all", match_context=False
+    )
+    extra = []
+    for row in all_rows:
+        if row["id"] in base_ids:
+            continue
+        project_s = str(row["project"] or "").strip()
+        entity_s = str(row["entity"] or "").strip()
+        if not (project_s or entity_s):
+            continue
+        if (
+            project_s
+            and _key_mentioned(project_s, prompt_lower, prompt_tokens, compact_prompt)
+        ) or (
+            entity_s
+            and _key_mentioned(entity_s, prompt_lower, prompt_tokens, compact_prompt)
+        ):
+            extra.append(row)
+    return [*base_rows, *extra]
+
+
 def _deterministic_rank(
     hits: list[dict[str, Any]], prompt: str, *, limit: int = 20
 ) -> list[dict[str, Any]]:
@@ -375,7 +500,7 @@ async def compile_context(
     rerank_model: str = "BAAI/bge-reranker-v2-m3",
     rerank_timeout_ms: int = 1000,
     rerank_transport: Any = None,
-    embed_timeout_ms: int = 300,
+    embed_timeout_ms: int = 1500,
     max_total_ms: int = 2000,
     breaker: RerankCircuitBreaker | None = None,
     team_id: str = "",
@@ -437,11 +562,29 @@ async def compile_context(
         mark("resolve", t_stage)
 
         # 2) guardrails: active + globally/project/entity scoped, pinned first
+        query_text = prompt_text or project_r or entity_r
         t_stage = time.monotonic()
         try:
             with engine._lock:
                 rows = engine._query_active_guardrails_locked(
                     tenant_id, project=project_r, entity=entity_r, match_context=True
+                )
+                if not project_r and not entity_r and query_text:
+                    rows = _enrich_unbound_guardrail_rows_locked(
+                        engine, tenant_id, rows, query_text
+                    )
+                merged: dict[str, Any] = {}
+                for row in rows:
+                    merged[row["id"]] = row
+                rows = sorted(
+                    merged.values(),
+                    key=lambda r: (
+                        0
+                        if str(r["severity"] or "hard").strip().lower() == "hard"
+                        else 1
+                        if str(r["severity"] or "soft").strip().lower() == "soft"
+                        else 2
+                    ),
                 )
                 guardrails = [engine._guardrail_to_dict(r) for r in rows]
                 if not dry_run:
@@ -458,7 +601,6 @@ async def compile_context(
         mark("guardrails", t_stage)
 
         # 3) BM25 + optional fast embedding + 1-hop KG recall
-        query_text = prompt_text or project_r or entity_r
         query_vector: list[float] = []
         t_stage = time.monotonic()
         if embedder is not None and getattr(embedder, "available", False) and query_text:
@@ -483,8 +625,9 @@ async def compile_context(
         mark("embed", t_stage)
 
         t_stage = time.monotonic()
-        should_recall = bool(project_r or entity_hint or not cwd)
-        if should_recall and (project_r or entity_hint):
+        bound = bool(project_r or entity_hint)
+        entity_seeds: set[str] = {_norm_key(entity_hint)} if entity_hint else set()
+        if bound:
             try:
                 detailed = await asyncio.to_thread(
                     engine.search_detailed,
@@ -504,14 +647,52 @@ async def compile_context(
                 memories = []
                 degraded.append("recall_error")
                 logger.warning("compiler recall failed: %s", exc)
-        elif not project_r and not entity_hint:
-            # Unbound cwd: prefer guardrails only over default-project noise.
-            memories = []
+        elif query_text:
+            # Unbound cwd/project: still recall global + hinted entity memories,
+            # while never pulling default-project noise.
+            try:
+                detailed = await asyncio.to_thread(
+                    engine.search_detailed,
+                    tenant_id=tenant_id,
+                    project_id="",
+                    agent_id="",
+                    scope="global",
+                    query=query_text,
+                    limit=20,
+                    query_vector=query_vector,
+                    mutate=not dry_run,
+                    team_id=team_id,
+                    acl_agent_id=acl_agent_id,
+                )
+                memories = _dedup_memories(list(detailed.get("hits") or []))
+            except Exception as exc:  # noqa: BLE001 - recall failure is fail-open
+                memories = []
+                degraded.append("recall_error")
+                logger.warning("compiler recall failed: %s", exc)
+            try:
+                entity_seeds |= await asyncio.to_thread(
+                    _prompt_entity_seeds, engine, tenant_id, query_text, entity_hint
+                )
+            except Exception:  # noqa: BLE001 - hint inference is best effort
+                pass
+        if entity_seeds:
+            try:
+                extra = await asyncio.to_thread(
+                    _entity_memory_hits,
+                    engine,
+                    tenant_id=tenant_id,
+                    entity_seeds=entity_seeds,
+                    acl_agent_id=acl_agent_id,
+                    team_id=team_id,
+                )
+                memories = _dedup_memories([*memories, *extra])
+            except Exception:  # noqa: BLE001 - entity recall is fail-open
+                degraded.append("entity_recall_error")
         mark("recall", t_stage)
 
         t_stage = time.monotonic()
-        if (project_r or entity_hint) and time.monotonic() < deadline - 0.05:
-            seeds = {_norm_key(entity_r), _norm_key(project_r)}
+        if time.monotonic() < deadline - 0.05:
+            seeds = {_norm_key(entity_r), _norm_key(project_r)} | set(entity_seeds)
             for item in memories[:5]:
                 ent = _norm_key(item.get("entity") or "")
                 if ent:

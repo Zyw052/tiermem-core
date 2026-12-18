@@ -1,68 +1,60 @@
-[简体中文](./README.md) | [English](./README.en.md)
+[简体中文](./README.md) | [中文镜像](./README_CN.md) | [English](./README.en.md)
 
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-119%20passed-brightgreen.svg)](#测试)
+[![Tests](https://img.shields.io/badge/tests-140%20passed-brightgreen.svg)](#测试)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![MCP](https://img.shields.io/badge/MCP-streamable--http-6f42c1.svg)](#mcp-工具)
+[![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-工具)
 
 > 面向 AI Agent 的独立、跨 Agent 共享长期记忆中枢：单个 SQLite 文件即可提供混合检索、知识图谱、Option C 双层记忆、MCP、REST API 与内置零构建 Web UI。
 
-TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。
+TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。**零付费 API Key**：默认启用 SQLite + FTS5（中文按字切分）+ 知识图谱 + 护栏；Embedding、Reranker、LLM 全部可选，不可用时自动 fail-open 到确定性路径。
 
 ## 核心亮点
 
-- **跨 Agent 共享记忆**：`global` / `project` / `agent` 三级作用域；更宽作用域对更窄调用方可见，支持多客户端（MCP + REST）共享同一记忆库。
+- **跨 Agent 共享记忆**：`global` / `project` / `agent` 三级作用域；更宽作用域对更窄调用方可见，支持多客户端（MCP stdio、Streamable HTTP、SSE 与 REST）共享同一记忆库。
 - **单文件 SQLite**：默认 `data/tiermem.db`，WAL 模式；FTS5/BM25 词法检索，中文按字切分；无需外部向量库。
 - **可选语义检索**：兼容 OpenAI 接口的 Embedding（默认模型 `BAAI/bge-m3`，float32 BLOB 存储，纯 Python 余弦计算）与可选 Reranker（默认 `BAAI/bge-reranker-v2-m3`）。
 - **知识图谱**：双时态有向事实（`kg_entities` + `kg_edges`，`valid_from` / `valid_until`），实体影响分析，1-hop 图谱加权召回。
-- **护栏优先**：`global` / `project` / `entity` 作用域护栏，编译上下文时始终置顶且不截断。
+- **护栏优先**：`global` / `project` / `entity` 作用域护栏，编译上下文时始终置顶且不截断；未绑定项目的调用也会召回全局与提示实体记忆并保留相关护栏。
 - **Option C 双层记忆**：
   - **Layer 1 写入门控**（`POST /api/write-gate`，或 `remember` / `ingest_turn` 的 `gate=true`）：确定性规则优先，可选 LLM 精修；输出 `accept` / `candidate` / `reject`，密钥与凭据永不下发外部模型。
   - **Layer 2 上下文编译**（`POST /api/context/compile`）：Guardrails 置顶 → BM25 + Vector + KG → 确定性排序与 MMR → 可选 Reranker（硬超时 + 熔断），典型约 1.2s、硬预算 2.1s，失败自动 fail-open。
 - **可信治理**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
-- **工程友好**：可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
-- **可验证**：119 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
+- **工程友好**：MCP stdio / Streamable HTTP / SSE、Docker（支持平台 `PORT`）、CNB 云原生开发一键试用、可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
+- **可验证**：140 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
 
 ## 架构总览
 
-```mermaid
-flowchart TD
-    CLIENT["MCP 客户端与 REST 调用方"] --> MCP["MCP 协议入口：/mcp Streamable HTTP、/sse 兼容端点、/messages/"]
-    CLIENT --> REST["REST API 与内置 Web UI：/api/*、/v1/*、/"]
+![TierMem Core 架构图](./docs/architecture.svg)
 
-    REST --> WG["Layer 1 写入门控：POST /api/write-gate 以及 remember / ingest_turn 的 gate=true"]
-    WG -->|"accept"| LIVE["实时记忆：memory、memory_fts、memory_evidence"]
-    WG -->|"candidate"| CAND["候选审核队列：memory_candidates pending"]
-    WG -->|"reject"| DROP["丢弃：密钥、闲聊或瞬时状态"]
-
-    CAND -->|"review_candidate 审批通过"| LIVE
-    MCP --> LIVE
-    MCP --> KG["知识图谱：kg_entities 与 kg_edges 双时态"]
-    MCP --> GR["护栏：guardrails 按 global / project / entity 作用域"]
-    REST --> KG
-    REST --> GR
-
-    REST --> CC["Layer 2 上下文编译：POST /api/context/compile"]
-    CC --> G1["1. 作用域绑定解析 + Guardrails 置顶固定"]
-    G1 --> G2["2. BM25 + BGE-M3 向量 + 1-hop 知识图谱召回"]
-    G2 --> G3["3. 确定性排序 + MMR 多样性"]
-    G3 --> G4["4. 可选 Reranker：硬超时 + 熔断器"]
-    G4 --> PACK["紧凑上下文包：护栏优先、记忆其次、关系边最后"]
-    LIVE --> G2
-    LIVE --> G3
-    KG --> G2
-    GR --> G1
-    PACK -->|"fail-open，硬预算 2.1s，典型约 1.2s"| CLIENT
-```
+核心链路：客户端经 MCP / REST 进入协议与鉴权层；写路径经过 Layer 1 写入门控（密钥直接拒绝、争议进入候选审核）；读路径经过 Layer 2 上下文编译（护栏始终置顶、BM25 + 可选向量 + 1-hop KG、确定性排序与 MMR、可选 Reranker 硬超时熔断），任何外部依赖不可用都会 fail-open 到确定性检索。
 
 ## 30 秒快速开始
 
-### 1. 环境变量模板
+### 零付费 API Key、一行命令启动
 
-将下列内容保存为本机文件 `tiermem.env`（`chmod 600`，切勿提交到版本库；仓库 `.gitignore` 已忽略 `tiermem.env*`）。所有路径与域名均为通用占位符，请按实际环境替换。
+默认配置只需要 SQLite + FTS5 + KG，**不需要任何付费 API Key、env 文件或外部数据库**：
+
+```bash
+# 立即从 GitHub 运行（uvx，无需 clone 或手动建虚拟环境）
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --host 127.0.0.1 --port 8765
+
+# PyPI 发布后（当前待发布；发布后可使用以下命令）
+# uvx --from tiermem-core tiermem-mcp --host 127.0.0.1 --port 8765
+# uvx --from tiermem-core tiermem --host 127.0.0.1 --port 8765
+
+# 本地 MCP stdio 模式（数据持久化在本机 SQLite；适合本地 MCP 客户端）
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transport stdio
+```
+
+打开 `http://127.0.0.1:8765/` 即可使用内置控制台；`GET /healthz` 为公开健康探针。
+
+### 1. 环境变量模板（全部可选）
+
+将下列内容保存为本机文件 `tiermem.env`（`chmod 600`，切勿提交到版本库；仓库 `.gitignore` 已忽略 `tiermem.env*`）。不创建该文件也可以直接启动，下述 Embedding / Reranker / LLM 均为可选增强。所有路径与域名均为通用占位符，请按实际环境替换。
 
 ```bash
 # tiermem.env —— 仅本机保存，权限 600
@@ -71,11 +63,11 @@ TIERMEM_PORT=8765
 # 静态 Bearer Token 映射：token:tenant[:project[:agent[:user[:team]]]]，多个以逗号分隔
 TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
 
-# 可选：OpenAI 兼容 Embedding 端点
-TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
-TIERMEM_EMBED_MODEL=BAAI/bge-m3
-TIERMEM_EMBED_DIM=1024
-TIERMEM_EMBED_API_KEY=change-me
+# 可选：OpenAI 兼容 Embedding 端点（不配置时完全可用：SQLite + FTS5 + KG）
+# TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1
+# TIERMEM_EMBED_MODEL=BAAI/bge-m3
+# TIERMEM_EMBED_DIM=1024
+# TIERMEM_EMBED_API_KEY=change-me
 
 # 可选：Reranker 端点
 # TIERMEM_RERANK_BASE_URL=https://rerank.example.com/v1
@@ -105,14 +97,26 @@ cd tiermem-core
 python3 -m venv .venv
 .venv/bin/pip install -e ".[test]"
 
-set -a; . ./tiermem.env; set +a
+# HTTP 模式同时提供 /mcp（Streamable HTTP）、/sse、REST API 与 Web UI
 .venv/bin/tiermem-mcp --host 127.0.0.1 --port 8765
+# 也可使用：.venv/bin/tiermem --host 127.0.0.1 --port 8765
 # 也可使用：.venv/bin/uvicorn tiermem.server:app --host 0.0.0.0 --port 8765
+
+# 本地 MCP stdio 模式（不会启动 HTTP 端口）
+.venv/bin/tiermem-mcp --transport stdio
 ```
 
-打开 `http://127.0.0.1:8765/` 即可使用内置控制台；`GET /healthz` 为公开健康探针。
+启用 HTTP 模式时打开 `http://127.0.0.1:8765/` 即可使用内置控制台；`GET /healthz` 为公开健康探针。`--transport stdio` 仅通过标准输入输出提供 MCP，查询和写入持久化到本地 SQLite。
 
-### 3. 可选：systemd 部署（通用示例）
+### 3. 可选：CNB.cool 云原生开发一键试用
+
+仓库根目录提供 `.cnb.yml`（`$: vscode:` 云原生工作区）与 `scripts/seed_demo.py`：CNB 工作区启动时会自动安装 TierMem、灌入纯虚构的通用开发者示例数据，并在后台启动 `http://127.0.0.1:8765/` 供网页控制台与 MCP 试用。也可在本地预览示例数据：
+
+```bash
+.venv/bin/python scripts/seed_demo.py
+```
+
+### 4. 可选：systemd 部署（通用示例）
 
 ```ini
 [Unit]
@@ -140,7 +144,7 @@ WantedBy=multi-user.target
 
 公网访问建议放在 HTTPS 反向代理之后，例如对外暴露 `https://mem.example.com/mcp`，并始终要求 `Authorization: Bearer <token>`。
 
-### 4. 可选：Docker 部署（通用示例）
+### 5. 可选：Docker 部署（通用示例）
 
 ```bash
 docker build -t tiermem-core .
@@ -148,16 +152,17 @@ docker run -d --name tiermem-core \
   -p 127.0.0.1:8421:8421 \
   -v tiermem-data:/data \
   -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
-  -e TIERMEM_EMBED_BASE_URL=https://embed.example.com/v1 \
-  -e TIERMEM_EMBED_MODEL=BAAI/bge-m3 \
-  -e TIERMEM_EMBED_API_KEY=change-me \
   tiermem-core
 curl -fsS http://127.0.0.1:8421/healthz
 ```
 
-镜像内置 `TIERMEM_DATA_DIR=/data`、`TIERMEM_DB_PATH=/data/tiermem.db`、`TIERMEM_HOST=0.0.0.0`、`TIERMEM_PORT=8421`，持久化数据请挂载 `/data`。
+- 镜像内置 `TIERMEM_DATA_DIR=/data`、`TIERMEM_DB_PATH=/data/tiermem.db`、`TIERMEM_HOST=0.0.0.0`、`TIERMEM_PORT=8421`，并默认设置 `TIERMEM_ALLOW_LOCALHOST=false`（必须携带 Bearer Token，避免容器以宽松的本机信任启动）。
+- 云平台注入的 `PORT` 环境变量优先于 `TIERMEM_PORT`，未设置时回退到 `8421`（例如 Cloud Run / Fly / 国内容器平台可直接监听平台指定端口）。
+- 持久化数据请挂载 `/data`；Embedding / Reranker / LLM 为可选增强，不配置即可运行。
 
 ## 接入 MCP 客户端
+
+### Streamable HTTP / SSE
 
 最小 `mcp_config.json` 示例（远程部署请替换为你的 HTTPS 入口）：
 
@@ -179,6 +184,57 @@ curl -fsS http://127.0.0.1:8421/healthz
 - 兼容旧式 SSE 的客户端可使用 `"type": "sse"` 与 `"/sse"` 端点。
 - 公开路由仅 `/healthz`、`/login`、`/api/web-auth/*`；`/mcp`、`/sse`、`/messages/` 在远程或经代理访问时必须携带 Bearer Token。
 
+### 本地 STDIO（含 ModelScope MCP 广场配置）
+
+本地客户端可直接通过 stdio 启动 TierMem，SQLite 文件持久化在用户本机：
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/Zyw052/tiermem-core.git", "tiermem-mcp", "--transport", "stdio"],
+      "env": {
+        "TIERMEM_DB_PATH": "/absolute/path/to/tiermem.db"
+      }
+    }
+  }
+}
+```
+
+PyPI 发布后可将 `args` 改为 `["--from", "tiermem-core", "tiermem-mcp", "--transport", "stdio"]`（当前 PyPI 包待发布）。
+
+**ModelScope 魔搭 MCP 广场注意事项**：
+
+- 平台“快速创建”要求仓库根目录 `README.md` 中存在 STDIO 配置块；PyPI 发布后建议使用简短形式：`{"command":"uvx","args":["--from","tiermem-core","tiermem-mcp","--transport","stdio"]}`（JSON 内不要写注释）。
+- 魔搭 Hosted 运行在阿里云函数计算（无状态 Serverless 实例），**本地 SQLite 文件不保证持久化**，冷启动或多实例可能丢库。TierMem 只建议选择「**仅本地可用**」的 STDIO 方式；如需远程托管，请把自托管的持久后端通过 StreamableHTTP 反向代理接入：
+
+```json
+{
+  "mcpServers": {
+    "tiermem": {
+      "type": "streamable_http",
+      "url": "https://mem.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+## 与同类方案对比
+
+| 维度 | TierMem Core | Mem0 | Zep | Letta | 本地 Markdown |
+|---|---|---|---|---|---|
+| 运行形态 | 单进程 + 单文件 SQLite，内置 MCP/REST/Web UI | 记忆库或托管服务 | 独立记忆服务端 | 完整 Agent 运行时/服务端 | 本地文本文件 |
+| 外部依赖 | 无（FTS5 内置于 SQLite；向量/LLM 可选） | 通常需向量库或托管模型 | 通常需服务端与持久化存储 | 通常需服务端与持久化存储 | 无 |
+| 检索与治理 | BM25 + 可选向量 + KG + 护栏 + 候选审核 + 审计 | 以记忆抽取与检索为主 | 以时序对话记忆与图检索为主 | 以 Agent 状态与记忆为主 | 依赖人工或外部检索工具 |
+| 数据位置 | 默认全本地单文件 | 取决于部署 | 取决于部署 | 取决于部署 | 本地 |
+| 适用场景 | 多 Agent 共享长期记忆、可审计、轻部署 | 应用内嵌记忆 | 对话时序记忆 | 完整 Agent 平台 | 轻量笔记/提示词 |
+
+> 上表为结构性对比（截至 2026-12），各项目能力与部署方式请以官方文档为准。
+
 ## 核心概念
 
 - **作用域（Scope）**：`global`（整个租户）、`project`（同项目）、`agent`（同项目 + 同 Agent）。更宽作用域始终对更窄调用方可见。
@@ -190,7 +246,7 @@ curl -fsS http://127.0.0.1:8421/healthz
 
 ## MCP 工具
 
-服务当前注册 13 个 MCP 工具（`/mcp` Streamable HTTP 与 `/sse` 兼容端点均可用）：
+服务当前注册 13 个 MCP 工具（`/mcp` Streamable HTTP、`/sse` 兼容端点以及 `--transport stdio` 均可用）：
 
 | 工具 | 参数（含默认值） | 说明 |
 |---|---|---|
@@ -305,11 +361,12 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 ## 认证与安全
 
 - **公开路由**：仅 `/healthz`、`/login`、`/api/web-auth/login`、`/api/web-auth/logout`、`/api/web-auth/me`。
-- **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`），且 `TIERMEM_ALLOW_LOCALHOST=true` 时，默认以本机身份放行。设为 `false` 可强制所有请求携带 Bearer Token。
+- **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`），且 `TIERMEM_ALLOW_LOCALHOST=true` 时，默认以本机身份放行。设为 `false` 可强制所有请求携带 Bearer Token（Docker 镜像默认 `false`）。
 - **Bearer Token**：`TIERMEM_TOKENS` 格式为 `token:tenant[:project[:agent[:user[:team]]]],...`；`TIERMEM_TOKEN` 为单 Token 简写（默认租户）。无效 Token 返回 `401` 与 `WWW-Authenticate: Bearer`。
 - **Web 会话**：同时配置 `TIERMEM_WEB_USERNAME`、`TIERMEM_WEB_PASSWORD`、`TIERMEM_WEB_AUTH_SECRET` 后启用；Cookie 为 `HttpOnly; Secure; SameSite=Lax` 的 HMAC 签名令牌；默认会话 12 小时，勾选记住登录则使用 `TIERMEM_WEB_SESSION_DAYS`（默认 30 天）；同一 IP 5 分钟内失败 10 次触发限流。
 - **密钥保护**：写入门控识别常见明文密钥/凭据并直接拒绝，且不会把密钥发送给外部模型；`tiermem.env` 与 `data/` 均不入库，`data/settings.json` 写入权限 `600`。
 - **数据操作**：`/api/backup` 使用 SQLite 在线 `VACUUM INTO`；GC 只做 `valid_until` / `archived` 软处理，永不硬删除。
+- 安全披露流程见 [SECURITY.md](./SECURITY.md)。
 
 ## 配置项
 
@@ -319,11 +376,11 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 |---|---|---|
 | `TIERMEM_DATA_DIR` | `./data` | 数据目录（git 忽略） |
 | `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite 数据库路径 |
-| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | 监听地址与端口 |
+| `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | 监听地址与端口（容器内可由平台 `PORT` 覆盖） |
 | `TIERMEM_DEFAULT_TENANT` | `default` | 默认租户 |
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | 默认作用域：`global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | 默认项目与 Agent 身份 |
-| `TIERMEM_ALLOW_LOCALHOST` | `true` | 是否信任直连本机回环请求 |
+| `TIERMEM_ALLOW_LOCALHOST` | `true`（Docker 镜像为 `false`） | 是否信任直连本机回环请求 |
 | `TIERMEM_TOKENS` | — | 静态 Bearer Token 映射 |
 | `TIERMEM_TOKEN` | — | 单 Token 简写（默认租户） |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web 控制台登录用户名与密码 |
@@ -343,7 +400,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 | `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker 端点与密钥 |
 | `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker 模型 |
 | `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker 超时毫秒（50–2000） |
-| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `300` | 上下文编译阶段 Embedding 超时毫秒（50–1500） |
+| `TIERMEM_COMPILE_EMBED_TIMEOUT_MS` | `1500` | 上下文编译阶段 Embedding 超时毫秒（50–1500） |
 | `TIERMEM_COMPILE_MAX_TOTAL_MS` | `2000` | 上下文编译总预算毫秒（200–2100，内部上限 2.09s） |
 | `TIERMEM_WRITE_GATE_LLM_BASE_URL` / `MODEL` / `API_KEY` | — | 写入门控可选 LLM 精修配置 |
 | `TIERMEM_WRITE_GATE_LLM_TIMEOUT` | `8.0` | 写入门控 LLM 超时（秒） |
@@ -351,6 +408,9 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 ## 辅助命令
 
 ```bash
+# 灌入纯虚构演示数据（Web UI 与 MCP 试用）
+.venv/bin/python scripts/seed_demo.py
+
 # 幂等补齐通用作用域与 Agent Loadout，不覆盖已有策略
 .venv/bin/tiermem-seed-policies --db-path ./data/tiermem.db
 
@@ -368,7 +428,12 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 .venv/bin/python -m pytest -q
 ```
 
-当前共 **119** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn 与 `httpx.MockTransport`，不会访问外部模型或通知网关。
+当前共 **140** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn、真实 stdio 子进程与 `httpx.MockTransport`，不会访问外部模型或通知网关。
+
+## 参与贡献与安全
+
+- 贡献指南见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- 安全策略见 [SECURITY.md](./SECURITY.md)。
 
 ## 许可证
 

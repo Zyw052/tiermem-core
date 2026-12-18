@@ -5,10 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TIERMEM_DATA_DIR=/data \
     TIERMEM_DB_PATH=/data/tiermem.db \
     TIERMEM_HOST=0.0.0.0 \
-    TIERMEM_PORT=8421
+    TIERMEM_PORT=8421 \
+    TIERMEM_ALLOW_LOCALHOST=false
 
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 
 RUN pip install --no-cache-dir . \
@@ -24,6 +25,6 @@ VOLUME ["/data"]
 EXPOSE 8421
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8421/healthz', timeout=3)" || exit 1
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT') or os.environ.get('TIERMEM_PORT') or '8421'; urllib.request.urlopen('http://127.0.0.1:' + str(port) + '/healthz', timeout=3)" || exit 1
 
-CMD ["tiermem-mcp"]
+CMD ["/bin/sh", "-c", "exec tiermem-mcp --host 0.0.0.0 --port \"${PORT:-${TIERMEM_PORT:-8421}}\""]
