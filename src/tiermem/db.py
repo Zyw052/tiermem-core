@@ -19,8 +19,10 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
@@ -333,20 +335,33 @@ class MemoryEngine(KnowledgeMixin):
         acl_mode: str = "shadow",
     ) -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.half_life_days = float(half_life_days or 30.0)
         mode = str(acl_mode or "shadow").strip().lower()
         self.acl_mode = mode if mode in {"shadow", "enforce", "off"} else "shadow"
         self._lock = threading.RLock()
+        new_database = not self.db_path.exists()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         self._fts = False
-        self._init()
+        try:
+            if os.name != "nt" and new_database:
+                os.chmod(self.db_path, 0o600)
+            self._init()
+        except Exception:
+            self._conn.close()
+            raise
+        if os.name != "nt" and new_database:
+            for suffix in ("", "-wal", "-shm"):
+                candidate = Path(str(self.db_path) + suffix)
+                if candidate.exists():
+                    os.chmod(candidate, 0o600)
 
     # --------------------------------------------------------------- schema
     def _init(self) -> None:
         with self._lock, self._conn:
             conn = self._conn
+            conn.execute("PRAGMA busy_timeout=30000")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA cache_size=-4096")
@@ -458,7 +473,23 @@ class MemoryEngine(KnowledgeMixin):
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, "
                 "action TEXT NOT NULL, record_id TEXT NOT NULL, old_id TEXT, "
                 "actor TEXT, entity TEXT, attr TEXT, old_val TEXT, new_val TEXT, "
-                "reason TEXT, source_ref TEXT)"
+                "reason TEXT, source_ref TEXT, tenant_id TEXT NOT NULL DEFAULT '')"
+            )
+            mutation_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(mutation_log)").fetchall()
+            }
+            if "tenant_id" not in mutation_columns:
+                conn.execute(
+                    "ALTER TABLE mutation_log ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "UPDATE mutation_log SET tenant_id=(SELECT m.tenant_id FROM memory m "
+                "WHERE m.id=mutation_log.record_id) WHERE COALESCE(tenant_id,'')='' "
+                "AND EXISTS(SELECT 1 FROM memory m WHERE m.id=mutation_log.record_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mutation_log_tenant_id "
+                "ON mutation_log(tenant_id, id)"
             )
             # --- v3 P0 provenance / review queue migration (idempotent) ---
             _v3_cols = [
@@ -661,7 +692,7 @@ class MemoryEngine(KnowledgeMixin):
         self, *, action: str, record_id: str, old_id: str | None = None,
         actor: str = "", entity: str = "", attr: str = "",
         old_val: Any = None, new_val: Any = None, reason: str = "",
-        source_ref: str = "", ts: float | None = None,
+        source_ref: str = "", ts: float | None = None, tenant_id: str = "",
     ) -> None:
         """Append one mutation_log row. Caller must hold ``self._lock``.
 
@@ -676,8 +707,8 @@ class MemoryEngine(KnowledgeMixin):
 
         self._conn.execute(
             "INSERT INTO mutation_log(ts, action, record_id, old_id, actor,"
-            " entity, attr, old_val, new_val, reason, source_ref)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            " entity, attr, old_val, new_val, reason, source_ref, tenant_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 float(ts if ts is not None else time.time()),
                 str(action),
@@ -690,6 +721,7 @@ class MemoryEngine(KnowledgeMixin):
                 _trunc(new_val),
                 (str(reason or "")[:500]),
                 (str(source_ref or "")[:500]),
+                str(tenant_id or "")[:200],
             ),
         )
 
@@ -1086,7 +1118,7 @@ class MemoryEngine(KnowledgeMixin):
                         entity=stored_entity, attr=stored_attr,
                         old_val=_row_old_val(_extra), new_val=stored_val or content,
                         reason=f"superseded_by:{record_id}",
-                        source_ref=stored_source, ts=now,
+                        source_ref=stored_source, ts=now, tenant_id=tenant_id,
                     )
                 self._conn.execute(
                     "UPDATE memory SET text=?, tags=?, meta_json=?, embedding=?,"
@@ -1128,6 +1160,7 @@ class MemoryEngine(KnowledgeMixin):
                     actor=actor_s, entity=stored_entity, attr=stored_attr,
                     old_val=old_val_for_log, new_val=stored_val or content,
                     reason="remember_update", source_ref=stored_source, ts=now,
+                    tenant_id=tenant_id,
                 )
                 self._log_audit_locked(
                     tenant_id=tenant_id, actor=actor_s, action="remember_update",
@@ -1241,14 +1274,14 @@ class MemoryEngine(KnowledgeMixin):
                     entity=entity_s, attr=attr_s,
                     old_val=_row_old_val(_target), new_val=val_s or content,
                     reason=f"superseded_by:{record_id}",
-                    source_ref=source_ref_s, ts=now,
+                    source_ref=source_ref_s, ts=now, tenant_id=tenant_id,
                 )
             self._log_mutation_locked(
                 action="insert", record_id=str(record_id),
                 old_id=supersedes_link, actor=actor_s,
                 entity=entity_s, attr=attr_s, old_val=None,
                 new_val=val_s or content, reason="remember_insert",
-                source_ref=source_ref_s, ts=now,
+                source_ref=source_ref_s, ts=now, tenant_id=tenant_id,
             )
         return {
             "id": record_id,
@@ -1865,12 +1898,15 @@ class MemoryEngine(KnowledgeMixin):
     # ------------------------------------------------------- v2.1 glass-box
     def list_mutations(
         self, *, limit: int = 50, since_ts: float | None = None,
-        action: str | None = None,
+        action: str | None = None, tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Newest-first read of the append-only ``mutation_log``."""
+        """Newest-first mutation read, optionally isolated to one tenant."""
         limit = max(1, min(int(limit or 50), 500))
         conds: list[str] = []
         params: list[Any] = []
+        if tenant_id is not None:
+            conds.append("tenant_id = ?")
+            params.append(str(tenant_id))
         if since_ts is not None:
             conds.append("ts >= ?")
             params.append(float(since_ts))
@@ -1892,6 +1928,7 @@ class MemoryEngine(KnowledgeMixin):
                 "entity": r["entity"] or "", "attr": r["attr"] or "",
                 "old_val": r["old_val"], "new_val": r["new_val"],
                 "reason": r["reason"] or "", "source_ref": r["source_ref"] or "",
+                "tenant_id": r["tenant_id"] or "",
             })
         return out
 
@@ -1977,11 +2014,13 @@ class MemoryEngine(KnowledgeMixin):
                 (entity_s, attr_s, val_s, source_ref_s,
                  json.dumps(meta_d, ensure_ascii=False), now, record_id),
             )
+            mutation_tenant = str(tenant_id or row["tenant_id"] or "")
             self._log_mutation_locked(
                 action="update", record_id=str(record_id), old_id=None,
                 actor=str(actor or "")[:200], entity=entity_s, attr=attr_s,
                 old_val=old_val, new_val=val_s or str(row["text"] or ""),
                 reason=reason, source_ref=source_ref_s, ts=now,
+                tenant_id=mutation_tenant,
             )
             self._log_audit_locked(
                 tenant_id=str(tenant_id or row["tenant_id"] or ""),
@@ -2151,6 +2190,7 @@ class MemoryEngine(KnowledgeMixin):
                     attr=(str(_row["attr"] or "") if "attr" in _row.keys() else ""),
                     old_val=_old_v, new_val=None, reason="forget",
                     source_ref=(str(_row["source_ref"] or "") if "source_ref" in _row.keys() else ""),
+                    tenant_id=tenant_id,
                 )
             self._conn.execute("DELETE FROM memory WHERE rowid=?", (rowid,))
             if self._fts:
@@ -2582,7 +2622,7 @@ class MemoryEngine(KnowledgeMixin):
                 action="insert", record_id=memory_id, old_id=None, actor=actor,
                 entity=entity_s, attr=attr_s, old_val=None, new_val=content,
                 reason=f"candidate_approved:{candidate_id}",
-                source_ref=source_ref, ts=now,
+                source_ref=source_ref, ts=now, tenant_id=tenant_id,
             )
             decision_reason = str(reason or "")[:1000]
             self._conn.execute(
@@ -2996,7 +3036,9 @@ class MemoryEngine(KnowledgeMixin):
                 ).fetchone()[0]
             )
             mutation_n = int(
-                self._conn.execute("SELECT COUNT(1) FROM mutation_log").fetchone()[0]
+                self._conn.execute(
+                    "SELECT COUNT(1) FROM mutation_log WHERE tenant_id=?", (tenant_id,)
+                ).fetchone()[0]
             )
         try:
             size = self.db_path.stat().st_size
@@ -3022,23 +3064,27 @@ class MemoryEngine(KnowledgeMixin):
             "mutation_log": mutation_n,
         }
 
-    def gc(self, dry_run: bool = False) -> dict[str, Any]:
+    def gc(self, dry_run: bool = False, tenant_id: str | None = None) -> dict[str, Any]:
         """Controlled archival GC (never hard-deletes).
 
         (a) TTL expiry: rows whose ttl has elapsed get ``valid_until=now``.
         (b) Archival: low-importance rows superseded >30d ago, or very-low
         importance rows untouched >120d, get ``archived=1``.
         With ``dry_run=True`` only candidate counts/ids are reported.
+        Optional ``tenant_id`` limits both selection and mutation to one tenant.
         """
         now = time.time()
+        tenant_cond = " AND tenant_id=?" if tenant_id is not None else ""
+        tenant_params: tuple[Any, ...] = (str(tenant_id),) if tenant_id is not None else ()
         with self._lock:
             expired_ids = [
                 str(r[0]) for r in self._conn.execute(
                     "SELECT id FROM memory WHERE deleted=0 AND ttl_days IS NOT NULL "
                     "AND valid_until IS NULL "
-                    "AND (? - COALESCE(valid_from, created_at)) > ttl_days*86400.0 "
-                    "ORDER BY created_at",
-                    (now,),
+                    "AND (? - COALESCE(valid_from, created_at)) > ttl_days*86400.0"
+                    + tenant_cond +
+                    " ORDER BY created_at",
+                    (now, *tenant_params),
                 ).fetchall()
             ]
             archived_ids = [
@@ -3048,8 +3094,10 @@ class MemoryEngine(KnowledgeMixin):
                     "(valid_until IS NOT NULL AND (? - valid_until) > 30*86400.0) OR "
                     "(COALESCE(importance,0.5) < 0.25 "
                     "AND (? - COALESCE(last_accessed_at, created_at)) > 120*86400.0)"
-                    ") ORDER BY created_at",
-                    (now, now),
+                    ")"
+                    + tenant_cond +
+                    " ORDER BY created_at",
+                    (now, now, *tenant_params),
                 ).fetchall()
             ]
             if not dry_run:
@@ -3071,7 +3119,7 @@ class MemoryEngine(KnowledgeMixin):
                                 attr=(str(_row["attr"] or "") if "attr" in _row.keys() else ""),
                                 old_val=_old_v, new_val=None, reason="ttl_expired",
                                 source_ref=(str(_row["source_ref"] or "") if "source_ref" in _row.keys() else ""),
-                                ts=now,
+                                ts=now, tenant_id=str(_row["tenant_id"] or ""),
                             )
                     for rid in archived_ids:
                         _row = self._conn.execute(
@@ -3090,7 +3138,7 @@ class MemoryEngine(KnowledgeMixin):
                                 attr=(str(_row["attr"] or "") if "attr" in _row.keys() else ""),
                                 old_val=_old_v, new_val=None, reason="gc_archive",
                                 source_ref=(str(_row["source_ref"] or "") if "source_ref" in _row.keys() else ""),
-                                ts=now,
+                                ts=now, tenant_id=str(_row["tenant_id"] or ""),
                             )
         return {
             "dry_run": bool(dry_run),
@@ -3106,12 +3154,24 @@ class MemoryEngine(KnowledgeMixin):
 
     def backup_to(self, target: str | Path) -> Path:
         target_p = Path(target)
-        target_p.parent.mkdir(parents=True, exist_ok=True)
-        if target_p.exists():
-            target_p.unlink()
-        with self._lock:
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            self._conn.execute("VACUUM INTO ?", (str(target_p),))
+        target_p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target_p.name}.", suffix=".tmp", dir=target_p.parent
+        )
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            with self._lock:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self._conn.execute("VACUUM INTO ?", (str(tmp),))
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, target_p)
+        finally:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
         return target_p
 
     def checkpoint(self) -> None:

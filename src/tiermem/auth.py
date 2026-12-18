@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import web_auth
 from .config import Config
@@ -66,6 +67,96 @@ def _is_loopback_bind_host(host: Any) -> bool:
         return ipaddress.ip_address(text).is_loopback
     except ValueError:
         return False
+
+
+def _split_host(value: Any) -> tuple[str, str]:
+    """Return a normalized Host hostname/port, rejecting ambiguous forms."""
+    text = str(value or "").strip().lower()
+    if not text or any(char in text for char in "/\\@") or any(
+        char.isspace() for char in text
+    ):
+        return "", ""
+    host = text
+    port = ""
+    if text.startswith("["):
+        closing = text.find("]")
+        if closing < 0:
+            return "", ""
+        host = text[1:closing]
+        suffix = text[closing + 1:]
+        if suffix:
+            if not suffix.startswith(":"):
+                return "", ""
+            port = suffix[1:]
+    elif text.count(":") == 1:
+        host, port = text.rsplit(":", 1)
+    if port and port != "*" and not port.isdigit():
+        return "", ""
+    host = host.rstrip(".")
+    try:
+        host = ipaddress.ip_address(host).compressed
+    except ValueError:
+        if not host or ".".join(host.split(".")) != host:
+            return "", ""
+    return host, port
+
+
+def _configured_hosts(config: Config) -> list[str]:
+    return [part.strip() for part in str(config.allowed_hosts or "").split(",") if part.strip()]
+
+
+def host_allowed_for_localhost(config: Config, raw_host: str) -> bool:
+    """DNS-rebinding guard applied before granting implicit local identity."""
+    host, port = _split_host(raw_host)
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass
+    for entry in _configured_hosts(config):
+        allowed_host, allowed_port = _split_host(entry)
+        if host == allowed_host and (
+            not allowed_port or allowed_port == "*" or allowed_port == port
+        ):
+            return True
+    return False
+
+
+def mcp_allowed_hosts(config: Config) -> list[str]:
+    """Host patterns for the MCP SDK's additional transport guard."""
+    values = [
+        "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*",
+        "[::1]", "[::1]:*", *_configured_hosts(config),
+    ]
+    return list(dict.fromkeys(values))
+
+
+def _origin_matches(origin: str, scheme: str, raw_host: str) -> bool:
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    if parsed.path not in {"", "/"}:
+        return False
+    host, port = _split_host(raw_host)
+    origin_host, origin_port = _split_host(parsed.netloc)
+    scheme_s = str(scheme or "http").lower()
+    origin_scheme = parsed.scheme.lower()
+    expected_port = int(port) if port.isdigit() else (443 if scheme_s == "https" else 80)
+    actual_port = (
+        int(origin_port) if origin_port.isdigit()
+        else (443 if origin_scheme == "https" else 80)
+    )
+    return bool(
+        host and origin_host == host and origin_scheme == scheme_s
+        and actual_port == expected_port
+    )
 
 
 def current_identity(config: Config) -> Identity:
@@ -213,6 +304,31 @@ class AuthMiddleware:
             auth_mode="localhost",
         )
 
+    def _session_csrf_denied(
+        self, scope: dict[str, Any], headers: dict[str, str], method: str
+    ) -> bool:
+        """Reject cross-origin or simple-form writes made with Web cookies."""
+        if method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return False
+        peer = self._client_host(scope)
+        scheme = str(scope.get("scheme") or "http")
+        if web_auth.is_trusted_proxy(peer, self.config.trusted_proxies):
+            forwarded = headers.get("x-forwarded-proto", "")
+            if forwarded:
+                scheme = forwarded.split(",", 1)[0].strip().lower() or scheme
+        origin = headers.get("origin", "").strip()
+        if origin:
+            return not _origin_matches(origin, scheme, headers.get("host", ""))
+        fetch_site = headers.get("sec-fetch-site", "").strip().lower()
+        if fetch_site in {"cross-site", "same-site"}:
+            return True
+        content_type = headers.get("content-type", "").lower()
+        requested_with = headers.get("x-tiermem-requested-with", "").lower()
+        return not (
+            content_type.startswith("application/json")
+            or requested_with == "xmlhttprequest"
+        )
+
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
@@ -253,6 +369,21 @@ class AuthMiddleware:
         else:
             identity = self._resolve_session(scope)
             if identity is None and is_local and self.config.allow_localhost:
+                if not host_allowed_for_localhost(
+                    self.config, headers.get("host", "")
+                ):
+                    await self._json(
+                        send,
+                        421,
+                        {
+                            "error": "invalid_host",
+                            "message": (
+                                "Host is not allowed for localhost authentication; "
+                                "configure TIERMEM_ALLOWED_HOSTS explicitly"
+                            ),
+                        },
+                    )
+                    return
                 identity = self._local_identity(scope)
 
         if identity is None:
@@ -271,6 +402,17 @@ class AuthMiddleware:
                 send,
                 401,
                 {"error": "unauthorized", "message": "authentication required"},
+            )
+            return
+
+        if (
+            identity.auth_mode == "web-session"
+            and self._session_csrf_denied(scope, headers, method)
+        ):
+            await self._json(
+                send,
+                403,
+                {"error": "csrf_rejected", "message": "same-origin Web write required"},
             )
             return
 

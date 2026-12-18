@@ -8,11 +8,17 @@ repository never contains keys, tokens, or databases.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sys
+import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("tiermem.config")
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -43,6 +49,34 @@ RUNTIME_KEYS = (
     "write_gate_llm_api_key",
     "write_gate_llm_timeout",
 )
+
+RUNTIME_ENV_KEYS = {
+    "embed_base_url": "TIERMEM_EMBED_BASE_URL",
+    "embed_api_key": "TIERMEM_EMBED_API_KEY",
+    "embed_model": "TIERMEM_EMBED_MODEL",
+    "embed_dim": "TIERMEM_EMBED_DIM",
+    "embed_timeout": "TIERMEM_EMBED_TIMEOUT",
+    "half_life_days": "TIERMEM_HALF_LIFE_DAYS",
+    "default_scope": "TIERMEM_DEFAULT_SCOPE",
+    "default_project": "TIERMEM_DEFAULT_PROJECT",
+    "default_agent": "TIERMEM_DEFAULT_AGENT",
+    "consolidate_enabled": "TIERMEM_CONSOLIDATE_ENABLED",
+    "consolidate_every_n_turns": "TIERMEM_CONSOLIDATE_EVERY_N_TURNS",
+    "llm_base_url": "TIERMEM_LLM_BASE_URL",
+    "llm_model": "TIERMEM_LLM_MODEL",
+    "llm_api_key": "TIERMEM_LLM_API_KEY",
+    "v3_review_queue": "TIERMEM_V3_REVIEW_QUEUE",
+    "rerank_base_url": "TIERMEM_RERANK_BASE_URL",
+    "rerank_api_key": "TIERMEM_RERANK_API_KEY",
+    "rerank_model": "TIERMEM_RERANK_MODEL",
+    "rerank_timeout_ms": "TIERMEM_RERANK_TIMEOUT_MS",
+    "compile_embed_timeout_ms": "TIERMEM_COMPILE_EMBED_TIMEOUT_MS",
+    "compile_max_total_ms": "TIERMEM_COMPILE_MAX_TOTAL_MS",
+    "write_gate_llm_base_url": "TIERMEM_WRITE_GATE_LLM_BASE_URL",
+    "write_gate_llm_model": "TIERMEM_WRITE_GATE_LLM_MODEL",
+    "write_gate_llm_api_key": "TIERMEM_WRITE_GATE_LLM_API_KEY",
+    "write_gate_llm_timeout": "TIERMEM_WRITE_GATE_LLM_TIMEOUT",
+}
 
 
 def _bool(value: Any, default: bool = False) -> bool:
@@ -117,6 +151,59 @@ def _parse_tokens(raw: str) -> dict[str, dict[str, str]]:
     return out
 
 
+def _user_data_dir(env: Mapping[str, str]) -> Path:
+    """Return the platform's stable per-user application data directory."""
+    home = Path(env.get("HOME") or str(Path.home())).expanduser()
+    if os.name == "nt":
+        base = Path(env.get("LOCALAPPDATA") or str(home / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    else:
+        base = Path(env.get("XDG_DATA_HOME") or str(home / ".local" / "share"))
+    return base.expanduser() / "tiermem"
+
+
+def _writable_source_checkout(root: Path) -> bool:
+    """Only a writable source checkout may keep its historical ``./data``."""
+    if not (root / "pyproject.toml").is_file():
+        return False
+    if not (root / "src" / "tiermem" / "__init__.py").is_file():
+        return False
+    data = root / "data"
+    target = data if data.exists() else root
+    return target.is_dir() and os.access(target, os.W_OK | os.X_OK)
+
+
+def default_data_dir(root: Path, env: Mapping[str, str]) -> Path:
+    """Choose checkout-local data for development, otherwise user storage."""
+    if _writable_source_checkout(root):
+        return root / "data"
+    legacy_db = root / "data" / "tiermem.db"
+    if legacy_db.is_file():
+        logger.warning(
+            "Ignoring the legacy installation-tree database at %s. Set "
+            "TIERMEM_DB_PATH explicitly to keep using it, or migrate it to the "
+            "platform user data directory.",
+            legacy_db,
+        )
+    return _user_data_dir(env)
+
+
+def validate_single_worker(value: Any = 1) -> None:
+    """Fail before unsafe multiprocess use of process-local runtime state."""
+    try:
+        count = int(str(value if value not in (None, "") else "1").strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError("WEB_CONCURRENCY/--workers must be the integer 1") from exc
+    if count != 1:
+        raise ValueError(
+            "TierMem requires exactly one HTTP worker per database: SQLite "
+            "transactions, settings writes, rate limits and consolidation locks "
+            "are process-local. Restart with --workers 1 or WEB_CONCURRENCY=1; "
+            "do not run multiple replicas against the same database."
+        )
+
+
 @dataclass
 class Config:
     root: Path
@@ -131,6 +218,7 @@ class Config:
     default_agent: str = "default"
     allow_localhost: bool = True
     trusted_proxies: str = "127.0.0.1,::1"
+    allowed_hosts: str = ""
     cookie_secure: str = "auto"
     tokens: dict[str, dict[str, str]] = field(default_factory=dict)
     web_auth_username: str = ""
@@ -160,6 +248,10 @@ class Config:
     write_gate_llm_model: str = ""
     write_gate_llm_api_key: str = ""
     write_gate_llm_timeout: float = 8.0
+    env_overrides: frozenset[str] = field(default_factory=frozenset, repr=False)
+    _settings_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
     # ------------------------------------------------------------------ load
     @classmethod
@@ -170,12 +262,24 @@ class Config:
         env: Mapping[str, str] | None = None,
     ) -> Config:
         env = os.environ if env is None else env
-        root_p = Path(root).resolve() if root else Path(__file__).resolve().parents[2]
-        data_p = Path(data_dir).resolve() if data_dir else Path(
-            env.get("TIERMEM_DATA_DIR", str(root_p / "data"))
-        ).resolve()
-        db_p = Path(env.get("TIERMEM_DB_PATH", str(data_p / "tiermem.db"))).resolve()
+        root_p = (
+            Path(root).expanduser().resolve()
+            if root else Path(__file__).resolve().parents[2]
+        )
+        if data_dir:
+            data_p = Path(data_dir).expanduser().resolve()
+        elif env.get("TIERMEM_DATA_DIR"):
+            data_p = Path(env["TIERMEM_DATA_DIR"]).expanduser().resolve()
+        else:
+            data_p = default_data_dir(root_p, env).resolve()
+        db_p = Path(
+            env.get("TIERMEM_DB_PATH") or str(data_p / "tiermem.db")
+        ).expanduser().resolve()
         settings_p = data_p / "settings.json"
+        env_overrides = frozenset(
+            key for key, env_key in RUNTIME_ENV_KEYS.items()
+            if env_key in env and str(env[env_key]).strip() != ""
+        )
 
         saved: dict[str, Any] = {}
         try:
@@ -198,6 +302,7 @@ class Config:
             data_dir=data_p,
             db_path=db_p,
             settings_path=settings_p,
+            env_overrides=env_overrides,
             host=str(env.get("TIERMEM_HOST", "127.0.0.1")),
             port=_int(env.get("TIERMEM_PORT"), 8765),
             default_tenant=str(env.get("TIERMEM_DEFAULT_TENANT", "default")),
@@ -210,6 +315,7 @@ class Config:
             trusted_proxies=_trusted_proxies(
                 env.get("TIERMEM_TRUSTED_PROXIES", "127.0.0.1,::1")
             ),
+            allowed_hosts=str(env.get("TIERMEM_ALLOWED_HOSTS", "")).strip(),
             cookie_secure=_cookie_secure_mode(env.get("TIERMEM_COOKIE_SECURE", "auto")),
             tokens=_parse_tokens(
                 env.get("TIERMEM_TOKENS", "")
@@ -305,7 +411,27 @@ class Config:
 
     # --------------------------------------------------------------- runtime
     def ensure_dirs(self) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        # The mode matters only for a newly created final directory; existing
+        # user-supplied directories are never silently re-permissioned.
+        self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def security_notices(self) -> list[str]:
+        """Stable, secret-free warnings suitable for logs and the Web UI."""
+        notices: list[str] = []
+        if self.v3_acl_mode == "shadow":
+            notices.append(
+                "ACL shadow mode only audits would-be denials; it does not enforce "
+                "memory ACLs. Set TIERMEM_V3_ACL_MODE=enforce for isolation."
+            )
+        if not self.tokens and not (
+            self.web_auth_username and self.web_auth_password and self.web_auth_secret
+        ):
+            notices.append(
+                "No bearer tokens or complete Web login credentials are configured. "
+                "Set TIERMEM_TOKENS for MCP/API access, or set TIERMEM_WEB_USERNAME, "
+                "TIERMEM_WEB_PASSWORD and TIERMEM_WEB_AUTH_SECRET for the Web UI."
+            )
+        return notices
 
     def public(self) -> dict[str, Any]:
         """Non-secret view for the Web UI / REST."""
@@ -317,6 +443,7 @@ class Config:
             "default_agent": self.default_agent,
             "allow_localhost": self.allow_localhost,
             "trusted_proxies": self.trusted_proxies,
+            "allowed_hosts": self.allowed_hosts,
             "cookie_secure": self.cookie_secure,
             "token_count": len(self.tokens),
             "web_auth_enabled": bool(
@@ -329,6 +456,7 @@ class Config:
                 "dim": self.embed_dim,
                 "timeout": self.embed_timeout,
                 "has_key": bool(self.embed_api_key),
+                "api_key_masked": "********" if self.embed_api_key else "",
             },
             "half_life_days": self.half_life_days,
             "consolidator": {
@@ -337,15 +465,22 @@ class Config:
                 "llm_base_url": self.llm_base_url,
                 "llm_model": self.llm_model,
                 "has_llm_key": bool(self.llm_api_key),
+                "llm_api_key_masked": "********" if self.llm_api_key else "",
             },
             "v3_review_queue": bool(self.v3_review_queue),
             "v3_acl_mode": self.v3_acl_mode,
+            "acl_enforced": self.v3_acl_mode == "enforce",
+            "security_notices": self.security_notices(),
+            "env_overrides": sorted(
+                RUNTIME_ENV_KEYS[key] for key in self.env_overrides
+            ),
             "rerank": {
                 "enabled": bool(self.rerank_base_url),
                 "base_url": self.rerank_base_url,
                 "model": self.rerank_model,
                 "timeout_ms": self.rerank_timeout_ms,
                 "has_key": bool(self.rerank_api_key),
+                "api_key_masked": "********" if self.rerank_api_key else "",
             },
             "compiler": {
                 "embed_timeout_ms": self.compile_embed_timeout_ms,
@@ -357,55 +492,76 @@ class Config:
                 "model": self.write_gate_llm_model,
                 "timeout": self.write_gate_llm_timeout,
                 "has_key": bool(self.write_gate_llm_api_key),
+                "api_key_masked": "********" if self.write_gate_llm_api_key else "",
             },
         }
 
     def save_runtime(self, updates: dict[str, Any]) -> dict[str, Any]:
-        """Persist a whitelisted subset of runtime settings to data/settings.json."""
-        current: dict[str, Any] = {}
-        try:
-            if self.settings_path.is_file():
-                loaded = json.loads(self.settings_path.read_text("utf-8"))
-                if isinstance(loaded, dict):
-                    current = loaded
-        except (OSError, ValueError):
-            current = {}
-        for key in RUNTIME_KEYS:
-            if key not in updates or updates[key] is None:
-                continue
-            value = updates[key]
-            if key in ("embed_dim",):
-                value = _int(value, self.embed_dim)
-            elif key in ("rerank_timeout_ms", "compile_embed_timeout_ms", "compile_max_total_ms"):
-                value = _int(value, getattr(self, key))
-                low, high = (
-                    (50, 2000) if key == "rerank_timeout_ms" else
-                    (50, 1500) if key == "compile_embed_timeout_ms" else
-                    (200, 2100)
-                )
-                value = _clamp(value, low, high)
-            elif key == "consolidate_every_n_turns":
-                value = _clamp(_int(value, self.consolidate_every_n_turns), 5, 200)
-            elif key == "consolidate_enabled":
-                value = _bool(value, self.consolidate_enabled)
-            elif key == "v3_review_queue":
-                value = _bool(value, self.v3_review_queue)
-            elif key in (
-                "embed_timeout", "half_life_days", "write_gate_llm_timeout",
-            ):
-                value = _float(value, getattr(self, key))
-            elif key == "default_scope":
-                value = _scope(value, self.default_scope)
-            else:
-                value = str(value)
-            current[key] = value
-            setattr(self, key, value)
-        self.ensure_dirs()
-        tmp = self.settings_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), "utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.settings_path)
-        return self.public()
+        """Persist runtime settings without overriding environment-pinned values."""
+        with self._settings_lock:
+            current: dict[str, Any] = {}
+            try:
+                if self.settings_path.is_file():
+                    loaded = json.loads(self.settings_path.read_text("utf-8"))
+                    if isinstance(loaded, dict):
+                        current = loaded
+            except (OSError, ValueError):
+                current = {}
+            for key in RUNTIME_KEYS:
+                if (
+                    key not in updates or updates[key] is None
+                    or key in self.env_overrides
+                ):
+                    continue
+                value = updates[key]
+                if key in ("embed_dim",):
+                    value = _int(value, self.embed_dim)
+                elif key in (
+                    "rerank_timeout_ms", "compile_embed_timeout_ms", "compile_max_total_ms"
+                ):
+                    value = _int(value, getattr(self, key))
+                    low, high = (
+                        (50, 2000) if key == "rerank_timeout_ms" else
+                        (50, 1500) if key == "compile_embed_timeout_ms" else
+                        (200, 2100)
+                    )
+                    value = _clamp(value, low, high)
+                elif key == "consolidate_every_n_turns":
+                    value = _clamp(_int(value, self.consolidate_every_n_turns), 5, 200)
+                elif key == "consolidate_enabled":
+                    value = _bool(value, self.consolidate_enabled)
+                elif key == "v3_review_queue":
+                    value = _bool(value, self.v3_review_queue)
+                elif key in (
+                    "embed_timeout", "half_life_days", "write_gate_llm_timeout",
+                ):
+                    value = _float(value, getattr(self, key))
+                elif key == "default_scope":
+                    value = _scope(value, self.default_scope)
+                else:
+                    value = str(value)
+                current[key] = value
+                setattr(self, key, value)
+            self.ensure_dirs()
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".settings-", suffix=".tmp", dir=self.settings_path.parent
+            )
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(current, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if os.name != "nt":
+                    os.chmod(tmp, 0o600)
+                os.replace(tmp, self.settings_path)
+            finally:
+                try:
+                    tmp.unlink()
+                except FileNotFoundError:
+                    pass
+            return self.public()
 
     def replace(self, **changes: Any) -> Config:
         return replace(self, **changes)

@@ -49,7 +49,10 @@ def render_view_markdown(
     now = time.time()
     since_ts = now - days * 86400.0 if days > 0 else 0.0
     facts = engine.active_structured_facts(tenant_id, limit=500)
-    mutations = engine.list_mutations(limit=mutation_limit, since_ts=since_ts if days > 0 else None)
+    mutations = engine.list_mutations(
+        limit=mutation_limit, since_ts=since_ts if days > 0 else None,
+        tenant_id=tenant_id,
+    )
     orphan = engine.orphan_source_count(tenant_id)
 
     lines: list[str] = []

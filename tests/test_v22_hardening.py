@@ -482,10 +482,11 @@ async def test_backup_and_gc_are_offloaded_and_do_not_block_healthz(
             handle.write(b"backup-placeholder")
         return target
 
-    def slow_gc(dry_run: bool = False):
+    def slow_gc(dry_run: bool = False, tenant_id: str | None = None):
         time.sleep(0.35)
         return {
             "dry_run": bool(dry_run),
+            "tenant_id": tenant_id,
             "expired_ttl": 0,
             "expired": 0,
             "ttl_expired": 0,

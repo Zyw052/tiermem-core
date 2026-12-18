@@ -28,7 +28,8 @@ def test_v21_schema_columns_index_and_mutation_log(engine):
     assert "idx_memories_entity_attr" in idx
     assert "mutation_log" in tables
     assert mcols == ["id", "ts", "action", "record_id", "old_id", "actor",
-                     "entity", "attr", "old_val", "new_val", "reason", "source_ref"]
+                     "entity", "attr", "old_val", "new_val", "reason", "source_ref",
+                     "tenant_id"]
 
 
 # --------------------------------------------------------------- atomic slots

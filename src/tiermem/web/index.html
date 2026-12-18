@@ -240,6 +240,8 @@
   .chip.global { color: var(--chip-global-c); background: var(--chip-global-bg); }
   .chip.project { color: var(--chip-project-c); background: var(--chip-project-bg); }
   .chip.agent { color: var(--chip-agent-c); background: var(--chip-agent-bg); }
+  .chip.warning { color: var(--danger); background: var(--danger-soft); }
+  .chip[hidden] { display: none; }
 
   .overlay {
     position: fixed; inset: 0; background: var(--overlay); z-index: 40;
@@ -416,6 +418,7 @@
       <span class="brand-sub">单文件长期记忆 · 控制台</span>
     </div>
     <span class="status"><span class="dot" id="healthDot"></span><span id="healthText">连接中…</span></span>
+    <span class="chip warning" id="aclShadowBadge" title="shadow 只记录审计，不执行 ACL 隔离；多租户部署请设置 TIERMEM_V3_ACL_MODE=enforce" hidden>ACL shadow · 未强制执行</span>
     <div class="grow"></div>
     <button class="btn ghost icon" id="btnTheme" title="切换浅色 / 深色主题" aria-label="切换主题">
       <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -511,7 +514,8 @@
     <div class="sheet-body">
 
       <div id="settingsPane">
-        <p class="hint">修改会保存到本机的 <code>data/settings.json</code>（不会提交到仓库）。环境变量在启动时仍然优先。</p>
+        <p class="hint">修改会保存到本机的 <code>data/settings.json</code>（不会提交到仓库）。环境变量始终优先，且环境变量锁定的项目不会被页面覆盖。</p>
+        <p class="hint"><strong>安全提示：</strong>API Key 只以掩码状态返回，不会回显明文。POSIX 系统以 0600 写入设置文件；Windows 不会提供同等的 POSIX 权限位，请使用当前用户专用目录并检查 NTFS ACL。默认 ACL shadow 仅审计、不执行隔离。</p>
 
         <div class="section-title">Embedding 语义检索（可选）</div>
         <div class="field">
@@ -692,7 +696,10 @@
   });
 
   function headers(extra) {
-    return Object.assign({ "Accept": "application/json" }, extra || {});
+    return Object.assign({
+      "Accept": "application/json",
+      "X-Tiermem-Requested-With": "XMLHttpRequest"
+    }, extra || {});
   }
   function toast(msg, isErr) {
     const el = $("toast");
@@ -1049,6 +1056,8 @@
       status = s;
       $("healthDot").className = "dot ok";
       $("healthText").textContent = "在线 · v" + s.version + (s.embedding.enabled ? " · 语义检索" : " · 关键词检索");
+      const aclMode = s.config && s.config.v3_acl_mode;
+      $("aclShadowBadge").hidden = aclMode !== "shadow";
       renderStats(s);
       $("authMode").textContent = s.identity.auth_mode;
       return s;
@@ -1186,7 +1195,9 @@
   });
   $("btnLogout").addEventListener("click", async () => {
     try {
-      await fetch("/api/web-auth/logout", { method: "POST", credentials: "same-origin" });
+      await fetch("/api/web-auth/logout", {
+        method: "POST", credentials: "same-origin", headers: headers()
+      });
     } catch (_) {}
     window.location.replace("/login");
   });

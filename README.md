@@ -3,7 +3,7 @@
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-140%20passed-brightgreen.svg)](#测试)
+[![Tests](https://img.shields.io/badge/tests-160%20passed-brightgreen.svg)](#测试)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-工具)
@@ -24,7 +24,7 @@ TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖�
   - **Layer 2 上下文编译**（`POST /api/context/compile`）：Guardrails 置顶 → BM25 + Vector + KG → 确定性排序与 MMR → 可选 Reranker（硬超时 + 熔断），典型约 1.2s、硬预算 2.1s，失败自动 fail-open。
 - **可信治理**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
 - **工程友好**：MCP stdio / Streamable HTTP / SSE、Docker（支持平台 `PORT`）、CNB 云原生开发一键试用、可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
-- **可验证**：140 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
+- **可验证**：160 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
 
 ## 架构总览
 
@@ -87,7 +87,7 @@ TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
 # TIERMEM_WEB_AUTH_SECRET=change-me-to-a-long-random-secret
 ```
 
-数据目录默认是仓库根目录下的 `data/`，数据库默认 `<data>/tiermem.db`（可通过 `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH` 覆盖）。
+数据目录默认在可写的源码检出（根目录含 `pyproject.toml` 与 `src/tiermem/__init__.py`）下使用 `./data/` 以保持兼容；通过 `pip`/wheel 安装到非源码环境时自动回退到系统标准用户数据目录（Linux: `$XDG_DATA_HOME/tiermem` 或 `~/.local/share/tiermem`；macOS: `~/Library/Application Support/tiermem`；Windows: `%LOCALAPPDATA%/tiermem`）并自动创建。数据库默认 `<data>/tiermem.db`，可通过 `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH` 覆盖。
 
 ### 2. 本地启动
 
@@ -147,17 +147,24 @@ WantedBy=multi-user.target
 ### 5. 可选：Docker 部署（通用示例）
 
 ```bash
+# 推荐：使用 docker-compose.yml + .env.example（挂载 ./data:/data）
+cp .env.example .env
+docker compose up -d --build
+
+# 或直接运行镜像
 docker build -t tiermem-core .
 docker run -d --name tiermem-core \
-  -p 127.0.0.1:8421:8421 \
+  -p 127.0.0.1:8765:8765 \
   -v tiermem-data:/data \
   -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
   tiermem-core
-curl -fsS http://127.0.0.1:8421/healthz
+curl -fsS http://127.0.0.1:8765/healthz
 ```
 
-- 镜像内置 `TIERMEM_DATA_DIR=/data`、`TIERMEM_DB_PATH=/data/tiermem.db`、`TIERMEM_HOST=0.0.0.0`、`TIERMEM_PORT=8421`，并默认设置 `TIERMEM_ALLOW_LOCALHOST=false`（必须携带 Bearer Token，避免容器以宽松的本机信任启动）。
-- 云平台注入的 `PORT` 环境变量优先于 `TIERMEM_PORT`，未设置时回退到 `8421`（例如 Cloud Run / Fly / 国内容器平台可直接监听平台指定端口）。
+- 镜像内置 `TIERMEM_DATA_DIR=/data`、`TIERMEM_HOST=0.0.0.0`、`TIERMEM_PORT=8765`；平台注入的 `PORT` 或显式 `TIERMEM_PORT` 仍可覆盖为任意端口（兼容既有 8421 等部署）。
+- 镜像不再硬编码 `TIERMEM_ALLOW_LOCALHOST=false` 造成首次启动锁死；若显式设置为 `false`，则严格拒绝本机匿名信任并要求 Bearer Token。
+- 首次启动若未配置 `TIERMEM_TOKENS` 或完整 `TIERMEM_WEB_*`，启动日志会输出明确的安全配置指引，避免静默 `401`；请参考 `.env.example` 配置访问凭据。
+- 单 worker 约束：SQLite 单连接与进程内锁/限流/熔断要求每个数据库仅运行 1 个 HTTP worker；`--workers > 1` 或 `WEB_CONCURRENCY > 1` 会在启动前以明确错误快速失败，请勿对同一数据库启动多个副本。
 - 持久化数据请挂载 `/data`；Embedding / Reranker / LLM 为可选增强，不配置即可运行。
 
 ## 接入 MCP 客户端
@@ -361,33 +368,35 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 ## 认证与安全
 
 - **公开路由**：仅 `/healthz`、`/login`、`/api/web-auth/login`、`/api/web-auth/logout`、`/api/web-auth/me`。
-- **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`），且 `TIERMEM_ALLOW_LOCALHOST=true` 时，默认以本机身份放行。设为 `false` 可强制所有请求携带 Bearer Token（Docker 镜像默认 `false`）。
-- **Bearer Token**：`TIERMEM_TOKENS` 格式为 `token:tenant[:project[:agent[:user[:team]]]],...`；`TIERMEM_TOKEN` 为单 Token 简写（默认租户）。无效 Token 返回 `401` 与 `WWW-Authenticate: Bearer`。
-- **Web 会话**：同时配置 `TIERMEM_WEB_USERNAME`、`TIERMEM_WEB_PASSWORD`、`TIERMEM_WEB_AUTH_SECRET` 后启用；Cookie 为 `HttpOnly; Secure; SameSite=Lax` 的 HMAC 签名令牌；默认会话 12 小时，勾选记住登录则使用 `TIERMEM_WEB_SESSION_DAYS`（默认 30 天）；同一 IP 5 分钟内失败 10 次触发限流。
-- **密钥保护**：写入门控识别常见明文密钥/凭据并直接拒绝，且不会把密钥发送给外部模型；`tiermem.env` 与 `data/` 均不入库，`data/settings.json` 写入权限 `600`。
-- **数据操作**：`/api/backup` 使用 SQLite 在线 `VACUUM INTO`；GC 只做 `valid_until` / `archived` 软处理，永不硬删除。
+- **本机信任**：仅当请求来自直连回环地址、未携带代理标记头（`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`）、`TIERMEM_ALLOW_LOCALHOST=true` 且 `Host` 为回环或 `TIERMEM_ALLOWED_HOSTS` 白名单时，才以本机身份放行（防 DNS Rebinding）。显式设为 `false` 可强制所有请求携带 Bearer Token。Docker 镜像不再默认设置 `false`。
+- **Bearer Token**：`TIERMEM_TOKENS` 格式为 `token:tenant[:project[:agent[:user[:team]]]],...`；`TIERMEM_TOKEN` 为单 Token 简写（默认租户）。无效 Token 返回 `401` 与 `WWW-Authenticate: Bearer`。远程公网部署请通过 `TIERMEM_ALLOWED_HOSTS` 声明允许的 `Host`。
+- **Web 会话与 CSRF**：同时配置 `TIERMEM_WEB_USERNAME`、`TIERMEM_WEB_PASSWORD`、`TIERMEM_WEB_AUTH_SECRET` 后启用；Cookie 为 `HttpOnly; Secure; SameSite=Lax` 的 HMAC 签名令牌；默认会话 12 小时，勾选记住登录则使用 `TIERMEM_WEB_SESSION_DAYS`（默认 30 天）；同一 IP 5 分钟内失败 10 次触发限流。Web Cookie 写请求必须同源 `Origin`，或使用 `application/json` / `X-Tiermem-Requested-With: XMLHttpRequest`；跨站 `Origin` / `Sec-Fetch-Site` 将被 `403` 拒绝。
+- **ACL shadow 警告**：默认 `TIERMEM_V3_ACL_MODE=shadow` 只记录“本应拒绝”的审计事件而不执行隔离；多租户隔离请设置 `TIERMEM_V3_ACL_MODE=enforce`。启动日志、`/healthz` 与 Web 控制台顶部会显示醒目的未强制执行提示。
+- **密钥保护**：写入门控识别常见明文密钥/凭据并直接拒绝，且不会把密钥发送给外部模型；`tiermem.env` 与 `data/` 均不入库；`data/settings.json` 在 POSIX 下以 `0600` 原子写入。环境变量锁定的 API Key/运行项始终优先且不会被页面覆盖；API/UI 仅返回掩码与 `has_key`，不回显明文密钥。Windows 无 POSIX 权限位，请使用当前用户专用数据目录并检查 NTFS ACL。
+- **数据操作**：`/api/backup` 使用 SQLite 在线 `VACUUM INTO`；GC 只做 `valid_until` / `archived` 软处理，永不硬删除；`mutation_log`、`/api/graph`、`/api/lint` 与 `/api/gc` 均按调用者租户隔离。
 - 安全披露流程见 [SECURITY.md](./SECURITY.md)。
 
 ## 配置项
 
-环境变量优先级高于 `data/settings.json` 与内置默认值。UI 修改会持久化到 `data/settings.json`（git 忽略，权限 600）。
+环境变量优先级高于 `data/settings.json` 与内置默认值，且被环境变量锁定的项不会被 UI 修改覆盖。UI 修改会持久化到 `data/settings.json`（git 忽略，POSIX 权限 600；Windows 请检查当前用户目录 NTFS ACL）。API Key 仅以掩码状态返回。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `TIERMEM_DATA_DIR` | `./data` | 数据目录（git 忽略） |
+| `TIERMEM_DATA_DIR` | 源码检出 `./data`；安装场景为用户数据目录 | 数据目录（git 忽略；自动创建 0700） |
 | `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite 数据库路径 |
 | `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | 监听地址与端口（容器内可由平台 `PORT` 覆盖） |
 | `TIERMEM_DEFAULT_TENANT` | `default` | 默认租户 |
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | 默认作用域：`global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | 默认项目与 Agent 身份 |
-| `TIERMEM_ALLOW_LOCALHOST` | `true`（Docker 镜像为 `false`） | 是否信任直连本机回环请求 |
+| `TIERMEM_ALLOW_LOCALHOST` | `true` | 是否信任直连本机回环请求（显式 `false` 时严格要求 Bearer） |
+| `TIERMEM_ALLOWED_HOSTS` | — | 逗号分隔的允许 `Host` 列表（反向代理/公网域名；回环默认允许） |
 | `TIERMEM_TOKENS` | — | 静态 Bearer Token 映射 |
 | `TIERMEM_TOKEN` | — | 单 Token 简写（默认租户） |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web 控制台登录用户名与密码 |
 | `TIERMEM_WEB_AUTH_SECRET` | — | Web 会话 HMAC 签名密钥（启用 Web 登录所必需） |
 | `TIERMEM_WEB_SESSION_DAYS` | `30` | 记住登录的会话天数（1–365） |
 | `TIERMEM_EMBED_BASE_URL` | — | OpenAI 兼容 Embedding Base URL（启用语义检索） |
-| `TIERMEM_EMBED_API_KEY` | — | Embedding API Key（仅环境变量/本地设置） |
+| `TIERMEM_EMBED_API_KEY` | — | Embedding API Key（环境变量优先；响应仅掩码） |
 | `TIERMEM_EMBED_MODEL` | `BAAI/bge-m3` | Embedding 模型 |
 | `TIERMEM_EMBED_DIM` | `1024` | Embedding 维度 |
 | `TIERMEM_EMBED_TIMEOUT` | `20.0` | Embedding 超时（秒） |
@@ -396,7 +405,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 | `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` | `25` | 触发归纳的缓冲轮数（5–200） |
 | `TIERMEM_LLM_BASE_URL` / `TIERMEM_LLM_MODEL` / `TIERMEM_LLM_API_KEY` | — | 归纳器兼容 OpenAI 的 LLM 配置 |
 | `TIERMEM_V3_REVIEW_QUEUE` | `true` | 启用候选审核队列工具与接口 |
-| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL 模式：`shadow` / `enforce` / `off` |
+| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL 模式：`shadow`（仅审计不隔离）/ `enforce`（多租户建议）/ `off` |
 | `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker 端点与密钥 |
 | `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker 模型 |
 | `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker 超时毫秒（50–2000） |
@@ -428,7 +437,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 .venv/bin/python -m pytest -q
 ```
 
-当前共 **140** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn、真实 stdio 子进程与 `httpx.MockTransport`，不会访问外部模型或通知网关。
+当前共 **160** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn、真实 stdio 子进程与 `httpx.MockTransport`，不会访问外部模型或通知网关。
 
 ## 参与贡献与安全
 

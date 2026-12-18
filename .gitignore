@@ -10,6 +10,7 @@ data/
 *.sqlite3
 .env
 .env*
+!.env.example
 tiermem.env*
 tiermem.env*.bak*
 *.key

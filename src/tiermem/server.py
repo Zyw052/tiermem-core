@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import tempfile
 import time
@@ -31,13 +32,13 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from . import __version__, web_auth, write_gate
-from .auth import AuthMiddleware, current_identity
+from .auth import AuthMiddleware, current_identity, mcp_allowed_hosts
 from .compiler import (
     RerankCircuitBreaker,
     aclose_rerank_clients,
     compile_context,
 )
-from .config import Config
+from .config import Config, validate_single_worker
 from .db import SCOPES, MemoryEngine
 from .embedding import EmbeddingClient, probe_embedding
 from .export_view import render_view_markdown
@@ -197,6 +198,16 @@ def _error(message: str, status: int = 400) -> JSONResponse:
 def create_app(config: Config | None = None) -> Any:
     config = config or Config.load()
     config.ensure_dirs()
+    for notice in config.security_notices():
+        logger.warning("SECURITY NOTICE: %s", notice)
+    web_values = (
+        config.web_auth_username, config.web_auth_password, config.web_auth_secret
+    )
+    if any(web_values) and not all(web_values):
+        logger.warning(
+            "SECURITY NOTICE: Web login is disabled until TIERMEM_WEB_USERNAME, "
+            "TIERMEM_WEB_PASSWORD and TIERMEM_WEB_AUTH_SECRET are all configured."
+        )
     engine = MemoryEngine(
         config.db_path, half_life_days=config.half_life_days,
         acl_mode=config.v3_acl_mode,
@@ -226,7 +237,10 @@ def create_app(config: Config | None = None) -> Any:
 
     security = None
     try:
-        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=mcp_allowed_hosts(config),
+        )
     except Exception:  # pragma: no cover - SDK variant without the option
         security = None
 
@@ -255,16 +269,22 @@ def create_app(config: Config | None = None) -> Any:
         return engine.agent_can_propose(identity.agent_id)
 
     def _management_denied(identity: Any, *, write: bool = False) -> JSONResponse | None:
-        if config.v3_acl_mode != "enforce":
+        # Installation-wide backup/configuration/policy operations follow the
+        # trusted local/Web-console/admin boundary regardless of memory ACL mode.
+        if identity.auth_mode in {"localhost", "anonymous-local", "web-session"}:
             return None
-        # P1 management tables are installation-global by schema. Only the
-        # trusted local operator may manage them in enforce mode.
-        if identity.auth_mode not in {"localhost", "anonymous-local"}:
-            return _error("local management operator required", 403)
-        return None
+        if config.v3_acl_mode != "enforce" and not write:
+            return None
+        policy = engine.agent_policy(identity.agent_id)
+        if (
+            policy["known"] and policy["role"] == "admin"
+            and (not write or not policy["read_only"])
+        ):
+            return None
+        return _error("local, Web-console or admin management operator required", 403)
 
-    def _service_denied(identity: Any) -> JSONResponse | None:
-        return _management_denied(identity)
+    def _service_denied(identity: Any, *, write: bool = False) -> JSONResponse | None:
+        return _management_denied(identity, write=write)
 
     def _can_review(identity: Any) -> bool:
         if config.v3_acl_mode != "enforce":
@@ -1052,7 +1072,6 @@ def create_app(config: Config | None = None) -> Any:
 
     # ------------------------------------------------------------ REST / UI
     async def healthz(request: Request) -> JSONResponse:
-        stats = await asyncio.to_thread(engine.stats, config.default_tenant)
         return _json({
             "status": "ok",
             "service": "tiermem-core",
@@ -1064,7 +1083,13 @@ def create_app(config: Config | None = None) -> Any:
                 "messages": "/messages/",
             },
             "embedding": embedder.available,
-            "fts5": stats["fts5"],
+            "fts5": engine._fts,
+            "acl": {
+                "mode": config.v3_acl_mode,
+                "enforced": config.v3_acl_mode == "enforce",
+                "shadow": config.v3_acl_mode == "shadow",
+            },
+            "security_notices": config.security_notices(),
         })
 
     async def index(request: Request) -> Response:
@@ -1073,6 +1098,17 @@ def create_app(config: Config | None = None) -> Any:
 
     async def login_page(request: Request) -> Response:
         html = _LOGIN_HTML.read_text("utf-8")
+        if not all((
+            config.web_auth_username, config.web_auth_password, config.web_auth_secret
+        )):
+            html = html.replace(
+                '<form id="loginForm"',
+                '<div class="error show" role="status">当前未配置 Web 登录。'
+                'MCP/API 请设置 TIERMEM_TOKENS；浏览器登录请同时设置 '
+                'TIERMEM_WEB_USERNAME、TIERMEM_WEB_PASSWORD 和 '
+                'TIERMEM_WEB_AUTH_SECRET。</div><form id="loginForm"',
+                1,
+            )
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     def _request_peer(request: Request) -> str:
@@ -1373,7 +1409,7 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_set_config(request: Request) -> JSONResponse:
         identity = _who()
-        denied = _service_denied(identity)
+        denied = _service_denied(identity, write=True)
         if denied:
             return denied
         try:
@@ -1510,7 +1546,7 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_buffer_consolidate(request: Request) -> JSONResponse:
         identity = _who()
-        denied = _service_denied(identity)
+        denied = _service_denied(identity, write=True)
         if denied:
             return denied
         result = await _run_consolidation(identity.tenant_id, force=True)
@@ -1575,7 +1611,7 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_backup(request: Request) -> Response:
         identity = _who()
-        denied = _service_denied(identity)
+        denied = _service_denied(identity, write=True)
         if denied:
             return denied
         fd, tmp = tempfile.mkstemp(prefix="tiermem-backup-", suffix=".db")
@@ -1601,7 +1637,7 @@ def create_app(config: Config | None = None) -> Any:
 
     async def api_gc(request: Request) -> JSONResponse:
         identity = _who()
-        denied = _service_denied(identity)
+        denied = _service_denied(identity, write=True)
         if denied:
             return denied
         dry_run = False
@@ -1613,8 +1649,10 @@ def create_app(config: Config | None = None) -> Any:
             dry_run = bool(body.get("dry_run"))
         elif str(request.query_params.get("dry_run") or "").strip().lower() in ("1", "true", "yes"):
             dry_run = True
-        result = await asyncio.to_thread(engine.gc, dry_run=dry_run)
-        return _json({"ok": True, **result})
+        result = await asyncio.to_thread(
+            engine.gc, dry_run=dry_run, tenant_id=identity.tenant_id
+        )
+        return _json({"ok": True, "tenant_id": identity.tenant_id, **result})
 
     async def api_mutations(request: Request) -> JSONResponse:
         """Read-only v2.1 mutation_log (newest first)."""
@@ -1623,7 +1661,9 @@ def create_app(config: Config | None = None) -> Any:
         if denied:
             return denied
         limit = _safe_int(request.query_params.get("limit"), 50)
-        mutations = await asyncio.to_thread(engine.list_mutations, limit=limit)
+        mutations = await asyncio.to_thread(
+            engine.list_mutations, limit=limit, tenant_id=identity.tenant_id
+        )
         return _json({"ok": True, "count": len(mutations), "mutations": mutations})
 
     async def api_view(request: Request) -> Response:
@@ -2347,6 +2387,7 @@ class _LazyApp:
 
     async def __call__(self, scope, receive, send) -> None:
         if self._inner is None:
+            validate_single_worker(os.environ.get("WEB_CONCURRENCY", 1))
             self._inner = create_app()
         await self._inner(scope, receive, send)
 

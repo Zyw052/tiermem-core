@@ -6,6 +6,7 @@ Safe to run repeatedly: unchanged scopes/bindings/edges/guardrails are skipped.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -16,8 +17,6 @@ sys.path.insert(0, str(APP_DIR / "src"))
 
 from tiermem.db import MemoryEngine  # noqa: E402
 
-PROJECTS_JSON = os.environ.get("PROJECTS_JSON", str(APP_DIR / "projects.json"))
-DB_PATH = os.environ.get("TIERMEM_DB_PATH", str(APP_DIR / "data" / "tiermem.db"))
 TENANT = os.environ.get("TIERMEM_DEFAULT_TENANT", "default")
 SOURCE_REF = "projects.json"
 TOPOLOGY_FILE = os.environ.get(
@@ -38,11 +37,11 @@ GUARDRAILS = [
 ]
 
 
-def _load_topology():
+def _load_topology(topology_file: str | Path = TOPOLOGY_FILE):
     edges = list(CORE_EDGES)
     guardrails = list(GUARDRAILS)
     try:
-        with open(TOPOLOGY_FILE, encoding="utf-8") as handle:
+        with open(topology_file, encoding="utf-8") as handle:
             data = json.load(handle)
     except OSError:
         return edges, guardrails
@@ -54,12 +53,69 @@ def _load_topology():
     return edges, guardrails
 
 
-def main() -> dict:
-    core_edges, guardrails = _load_topology()
-    with open(PROJECTS_JSON, encoding="utf-8") as handle:
-        board = json.load(handle)
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Idempotently seed TierMem topology from a generic project board JSON file "
+            "({'projects': {...}})."
+        ),
+        epilog=(
+            "Example: python scripts/seed_topology.py "
+            "--board-path ./projects.json --db-path ./data/tiermem.db"
+        ),
+    )
+    parser.add_argument(
+        "--board-path",
+        default=os.environ.get("PROJECTS_JSON") or None,
+        help="Path to the project board JSON (or set PROJECTS_JSON).",
+    )
+    parser.add_argument(
+        "--db-path",
+        default=os.environ.get("TIERMEM_DB_PATH", str(APP_DIR / "data" / "tiermem.db")),
+        help="TierMem SQLite database path (or set TIERMEM_DB_PATH).",
+    )
+    parser.add_argument(
+        "--topology-file",
+        default=TOPOLOGY_FILE,
+        help="Optional local topology seed JSON (uses built-in examples when absent).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if not args.board_path:
+        print(
+            "error: missing project board path; pass --board-path PATH or set PROJECTS_JSON.\n"
+            "example: python scripts/seed_topology.py --board-path ./projects.json "
+            "--db-path ./data/tiermem.db\n"
+            'expected JSON shape: {"projects": {"<id>": {"status": "active", ...}}}',
+            file=sys.stderr,
+        )
+        return 2
+    board_path = Path(args.board_path).expanduser()
+    if not board_path.is_file():
+        print(
+            f"error: project board file not found: {board_path}\n"
+            "example: python scripts/seed_topology.py --board-path ./projects.json "
+            "--db-path ./data/tiermem.db",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        board = json.loads(board_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot read project board {board_path}: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(board, dict) or not isinstance(board.get("projects"), dict):
+        print(
+            f"error: project board {board_path} must be a JSON object with a 'projects' object",
+            file=sys.stderr,
+        )
+        return 2
+    core_edges, guardrails = _load_topology(args.topology_file)
     projects = board.get("projects") or {}
-    engine = MemoryEngine(DB_PATH)
+    engine = MemoryEngine(args.db_path)
     conn = engine._conn
     stats = {
         "scopes_created": 0,
@@ -199,8 +255,8 @@ def main() -> dict:
             "guardrails_total": int(conn.execute("SELECT COUNT(1) FROM guardrails").fetchone()[0]),
         }
     print(json.dumps({"ok": True, "changes": stats, "counts": counts}, ensure_ascii=False))
-    return stats
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

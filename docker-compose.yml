@@ -1,0 +1,21 @@
+services:
+  tiermem:
+    build: .
+    image: tiermem-core:local
+    restart: unless-stopped
+    environment:
+      TIERMEM_HOST: 0.0.0.0
+      TIERMEM_PORT: ${TIERMEM_PORT:-8765}
+      TIERMEM_DATA_DIR: /data
+      TIERMEM_ALLOW_LOCALHOST: ${TIERMEM_ALLOW_LOCALHOST:-true}
+      TIERMEM_TOKENS: ${TIERMEM_TOKENS:-}
+      TIERMEM_WEB_USERNAME: ${TIERMEM_WEB_USERNAME:-}
+      TIERMEM_WEB_PASSWORD: ${TIERMEM_WEB_PASSWORD:-}
+      TIERMEM_WEB_AUTH_SECRET: ${TIERMEM_WEB_AUTH_SECRET:-}
+      TIERMEM_V3_ACL_MODE: ${TIERMEM_V3_ACL_MODE:-shadow}
+      TIERMEM_ALLOWED_HOSTS: ${TIERMEM_ALLOWED_HOSTS:-}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+    ports:
+      - "${TIERMEM_BIND_ADDRESS:-127.0.0.1}:${TIERMEM_HOST_PORT:-8765}:${TIERMEM_PORT:-8765}"
+    volumes:
+      - ./data:/data

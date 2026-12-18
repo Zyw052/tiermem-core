@@ -217,8 +217,8 @@ def test_graph_and_lint(tmp_path):
             fact="uses", source_ref="doc:1",
         )
         engine._conn.execute(
-            "INSERT INTO kg_entities(canonical_key, kind, name, status, source_ref,"
-            " created_at, updated_at) VALUES('orphan-one','service','orphan_one',"
+            "INSERT INTO kg_entities(canonical_key, tenant_id, kind, name, status, source_ref,"
+            " created_at, updated_at) VALUES('orphan-one','t','service','orphan_one',"
             "'active','', '2020-01-01T00:00:00+00:00','2020-01-01T00:00:00+00:00')"
         )
         engine._conn.execute(

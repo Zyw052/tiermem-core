@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 
 import uvicorn
 
-from .config import Config
+from .config import Config, validate_single_worker
 from .server import create_app
 
 
@@ -31,12 +32,23 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--data-dir", default=None)
     parser.add_argument(
+        "--workers",
+        default=None,
+        help="HTTP worker count; only 1 is supported (WEB_CONCURRENCY is also checked)",
+    )
+    parser.add_argument(
         "--transport",
         choices=["http", "streamable-http", "sse", "stdio"],
         default="http",
         help="stdio runs a local MCP server over stdin/stdout; http serves /mcp, /sse and the REST/Web UI",
     )
     args = parser.parse_args()
+    try:
+        validate_single_worker(
+            args.workers if args.workers is not None else os.environ.get("WEB_CONCURRENCY", 1)
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     config = Config.load(data_dir=args.data_dir)
     if args.host:

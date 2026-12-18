@@ -20,6 +20,7 @@ from tiermem.config import Config  # noqa: E402
 def config(tmp_path):
     cfg = Config.load(root=ROOT, data_dir=tmp_path / "data", env={})
     cfg.allow_localhost = True
+    cfg.allowed_hosts = "testserver"
     cfg.embed_base_url = ""
     cfg.embed_api_key = ""
     cfg.tokens = {

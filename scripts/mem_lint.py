@@ -2,6 +2,7 @@
 """Compact TierMem anti-rot lint + projects.json topology drift summary (<=25 lines)."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -43,7 +44,48 @@ def _get(path: str, token: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def main() -> int:
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Compact TierMem anti-rot lint plus project board topology drift summary "
+            "(<=25 lines)."
+        ),
+        epilog=(
+            "Example: TIERMEM_TOKEN=... python scripts/mem_lint.py "
+            "--board-path ./projects.json"
+        ),
+    )
+    parser.add_argument(
+        "--board-path",
+        default=PROJECTS_JSON or None,
+        help="Path to the project board JSON (or set PROJECTS_JSON).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    board_path = args.board_path
+    if not board_path:
+        print(
+            "TIERMEM LINT ERROR: missing project board path; pass --board-path PATH "
+            "or set PROJECTS_JSON (example: --board-path ./projects.json).",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        board = json.loads(Path(board_path).expanduser().read_text(encoding="utf-8"))
+        projects = board.get("projects") or {}
+        if not isinstance(projects, dict):
+            raise ValueError("'projects' must be a JSON object")
+    except Exception as exc:  # noqa: BLE001
+        print(f"TIERMEM LINT ERROR: project board unreadable: {exc}", file=sys.stderr)
+        print(
+            "example: python scripts/mem_lint.py --board-path ./projects.json",
+            file=sys.stderr,
+        )
+        return 2
+
     token = _read_token()
     try:
         lint = _get("/api/lint", token)
@@ -65,15 +107,6 @@ def main() -> int:
     }
     stats = graph.get("stats") or {}
     guards = graph.get("guardrail_counts") or {}
-
-    try:
-        if not PROJECTS_JSON:
-            raise OSError("PROJECTS_JSON is not set")
-        board = json.loads(Path(PROJECTS_JSON).read_text("utf-8"))
-        projects = board.get("projects") or {}
-    except Exception as exc:  # noqa: BLE001
-        print(f"TIERMEM LINT ERROR: projects.json unreadable: {exc}")
-        return 1
 
     active_with_repo = []
     for pid, proj in sorted(projects.items()):

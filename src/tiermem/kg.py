@@ -51,6 +51,7 @@ class KnowledgeMixin:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS kg_entities ("
             "canonical_key TEXT PRIMARY KEY, "
+            "tenant_id TEXT NOT NULL DEFAULT '', "
             "kind TEXT DEFAULT 'unknown', "
             "name TEXT, "
             "summary TEXT DEFAULT '', "
@@ -61,6 +62,13 @@ class KnowledgeMixin:
             "last_accessed_at TEXT, "
             "access_count INTEGER DEFAULT 0)"
         )
+        entity_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(kg_entities)").fetchall()
+        }
+        if "tenant_id" not in entity_cols:
+            conn.execute(
+                "ALTER TABLE kg_entities ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''"
+            )
         kg_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(kg_edges)").fetchall()
         }
@@ -78,6 +86,25 @@ class KnowledgeMixin:
             if column not in kg_cols:
                 conn.execute(ddl)
                 kg_cols.add(column)
+        conn.execute(
+            "UPDATE kg_entities SET tenant_id=COALESCE(("
+            "SELECT e.tenant_id FROM kg_edges e WHERE ("
+            "e.src_entity=kg_entities.canonical_key OR e.dst_entity=kg_entities.canonical_key"
+            ") AND e.tenant_id<>'' ORDER BY e.rowid DESC LIMIT 1), '') "
+            "WHERE COALESCE(tenant_id,'')=''"
+        )
+        edge_tenants = conn.execute(
+            "SELECT DISTINCT tenant_id FROM kg_edges WHERE tenant_id<>''"
+        ).fetchall()
+        if len(edge_tenants) == 1:
+            conn.execute(
+                "UPDATE kg_entities SET tenant_id=? WHERE COALESCE(tenant_id,'')=''",
+                (str(edge_tenants[0]["tenant_id"]),),
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_kg_entities_tenant "
+            "ON kg_entities(tenant_id, status, canonical_key)"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_kg_edges_src_active "
             "ON kg_edges(src_entity, valid_until)"
@@ -181,24 +208,36 @@ class KnowledgeMixin:
         }
 
     def _upsert_entity_locked(
-        self, key: str, kind: str = "unknown", source_ref: str = ""
+        self, key: str, kind: str = "unknown", source_ref: str = "",
+        tenant_id: str = "",
     ) -> sqlite3.Row:
         now_s = _utc_iso()
         kind_s = str(kind or "unknown").strip().lower() or "unknown"
         src = str(source_ref or "").strip()[:500]
+        tenant_s = str(tenant_id or "")[:200]
         row = self._conn.execute(
             "SELECT * FROM kg_entities WHERE canonical_key=?", (key,)
         ).fetchone()
         if row is None:
             self._conn.execute(
-                "INSERT INTO kg_entities(canonical_key, kind, name, summary, status,"
-                " source_ref, created_at, updated_at, last_accessed_at, access_count)"
-                " VALUES(?,?,?,'','active',?,?,?,NULL,0)",
-                (key, kind_s, key, src, now_s, now_s),
+                "INSERT INTO kg_entities(canonical_key, tenant_id, kind, name, summary,"
+                " status, source_ref, created_at, updated_at, last_accessed_at, access_count)"
+                " VALUES(?,?,?,?,'','active',?,?,?,NULL,0)",
+                (key, tenant_s, kind_s, key, src, now_s, now_s),
             )
             return self._conn.execute(
                 "SELECT * FROM kg_entities WHERE canonical_key=?", (key,)
             ).fetchone()
+        existing_tenant = str(row["tenant_id"] or "")
+        if existing_tenant and existing_tenant != tenant_s:
+            # Entity metadata is tenant-scoped. Another tenant's row must never
+            # leak through this tenant's graph/context views.
+            return row
+        if not existing_tenant and tenant_s:
+            self._conn.execute(
+                "UPDATE kg_entities SET tenant_id=? WHERE canonical_key=?",
+                (tenant_s, key),
+            )
         new_kind = str(row["kind"] or "unknown")
         if new_kind == "unknown" and kind_s != "unknown":
             new_kind = kind_s
@@ -206,11 +245,12 @@ class KnowledgeMixin:
         new_name = str(row["name"] or key)[:500]
         self._conn.execute(
             "UPDATE kg_entities SET kind=?, name=?, source_ref=?, updated_at=?"
-            " WHERE canonical_key=?",
-            (new_kind, new_name, new_src, now_s, key),
+            " WHERE canonical_key=? AND tenant_id=?",
+            (new_kind, new_name, new_src, now_s, key, tenant_s),
         )
         return self._conn.execute(
-            "SELECT * FROM kg_entities WHERE canonical_key=?", (key,)
+            "SELECT * FROM kg_entities WHERE canonical_key=? AND tenant_id=?",
+            (key, tenant_s),
         ).fetchone()
 
     def note_fact(
@@ -243,8 +283,8 @@ class KnowledgeMixin:
         now = time.time()
         now_s = _utc_iso(now)
         with self._lock, self._conn:
-            src_row = self._upsert_entity_locked(src_n, src_kind, source_s)
-            dst_row = self._upsert_entity_locked(dst_n, dst_kind, source_s)
+            src_row = self._upsert_entity_locked(src_n, src_kind, source_s, tenant_id)
+            dst_row = self._upsert_entity_locked(dst_n, dst_kind, source_s, tenant_id)
             previous = self._conn.execute(
                 "SELECT rowid, * FROM kg_edges WHERE tenant_id=? AND src_entity=?"
                 " AND relation=? AND dst_entity=? AND valid_until IS NULL"
@@ -264,6 +304,7 @@ class KnowledgeMixin:
                     entity=src_n, attr=rel_n,
                     old_val=old["fact"] or "", new_val=fact_s,
                     reason="superseded_triple", source_ref=source_s, ts=now,
+                    tenant_id=tenant_id,
                 )
             cursor = self._conn.execute(
                 "INSERT INTO kg_edges(tenant_id, project_id, src_id, dst_id,"
@@ -281,6 +322,7 @@ class KnowledgeMixin:
                 action="kg_note_fact", record_id=str(edge_rowid), old_id=None,
                 actor=actor_s, entity=src_n, attr=rel_n, old_val=None,
                 new_val=fact_s, reason="note_fact", source_ref=source_s, ts=now,
+                tenant_id=tenant_id,
             )
             self._log_audit_locked(
                 tenant_id=tenant_id, actor=actor_s, action="note_fact",
@@ -362,8 +404,9 @@ class KnowledgeMixin:
             if node_keys:
                 placeholders = ",".join("?" for _ in node_keys)
                 for r in self._conn.execute(
-                    f"SELECT * FROM kg_entities WHERE canonical_key IN ({placeholders})",
-                    node_keys,
+                    f"SELECT * FROM kg_entities WHERE tenant_id=? "
+                    f"AND canonical_key IN ({placeholders})",
+                    [tenant_id, *node_keys],
                 ).fetchall():
                     node_rows[r["canonical_key"]] = r
             node_set = set(node_keys)
@@ -750,7 +793,8 @@ class KnowledgeMixin:
             if not entity_r:
                 entity_r = _norm_key(project_r)
             ent_row = self._conn.execute(
-                "SELECT * FROM kg_entities WHERE canonical_key=?", (entity_r,)
+                "SELECT * FROM kg_entities WHERE canonical_key=? AND tenant_id=?",
+                (entity_r, tenant_id),
             ).fetchone()
             ent_dict = self._entity_to_dict(ent_row)
             if not ent_dict:
@@ -763,8 +807,8 @@ class KnowledgeMixin:
             else:
                 self._conn.execute(
                     "UPDATE kg_entities SET access_count=COALESCE(access_count,0)+1,"
-                    " last_accessed_at=? WHERE canonical_key=?",
-                    (now_s, entity_r),
+                    " last_accessed_at=? WHERE canonical_key=? AND tenant_id=?",
+                    (now_s, entity_r, tenant_id),
                 )
                 ent_dict["access_count"] = int(ent_dict.get("access_count") or 0) + 1
                 ent_dict["last_accessed_at"] = now_s
@@ -875,8 +919,10 @@ class KnowledgeMixin:
         now_s = _utc_iso()
         with self._lock:
             entity_rows = self._conn.execute(
-                "SELECT * FROM kg_entities WHERE COALESCE(status,'active')='active'"
-                " ORDER BY canonical_key LIMIT 2000"
+                "SELECT * FROM kg_entities WHERE tenant_id=?"
+                " AND COALESCE(status,'active')='active'"
+                " ORDER BY canonical_key LIMIT 2000",
+                (tenant_id,),
             ).fetchall()
             edge_rows = self._conn.execute(
                 "SELECT rowid, * FROM kg_edges WHERE tenant_id=? AND valid_until IS NULL"
@@ -954,11 +1000,12 @@ class KnowledgeMixin:
         cutoff_s = _utc_iso(now - 90 * 86400)
         with self._lock:
             orphan_rows = self._conn.execute(
-                "SELECT * FROM kg_entities e WHERE COALESCE(e.status,'active')='active'"
+                "SELECT * FROM kg_entities e WHERE e.tenant_id=?"
+                " AND COALESCE(e.status,'active')='active'"
                 " AND NOT EXISTS (SELECT 1 FROM kg_edges g WHERE g.tenant_id=?"
                 " AND g.valid_until IS NULL AND (g.src_entity=e.canonical_key"
                 " OR g.dst_entity=e.canonical_key)) ORDER BY e.canonical_key LIMIT 200",
-                (tenant_id,),
+                (tenant_id, tenant_id),
             ).fetchall()
             orphan_entities = [self._entity_to_dict(r) for r in orphan_rows]
             long_rows = self._conn.execute(
@@ -999,8 +1046,9 @@ class KnowledgeMixin:
             ).fetchall()
             stale = [self._guardrail_to_dict(r) for r in stale_rows]
             ent_rows = self._conn.execute(
-                "SELECT canonical_key, name FROM kg_entities"
-                " WHERE COALESCE(status,'active')='active' ORDER BY canonical_key"
+                "SELECT canonical_key, name FROM kg_entities WHERE tenant_id=?"
+                " AND COALESCE(status,'active')='active' ORDER BY canonical_key",
+                (tenant_id,),
             ).fetchall()
 
         def norm_text(value: Any) -> str:

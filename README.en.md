@@ -3,7 +3,7 @@
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-140%20passed-brightgreen.svg)](#tests)
+[![Tests](https://img.shields.io/badge/tests-160%20passed-brightgreen.svg)](#tests)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-tools)
@@ -24,7 +24,7 @@ TierMem Core is an open-source long-term memory service you can run on your own.
   - **Layer 2 Context Compile** (`POST /api/context/compile`): pinned guardrails → BM25 + Vector + KG → deterministic rank + MMR → optional Reranker with hard timeout and circuit breaker; typically ~1.2s with a 2.1s hard budget and fail-open fallback.
 - **Auditable governance**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
 - **Engineer-friendly**: MCP stdio / Streamable HTTP / SSE, Docker (cloud `PORT` aware), CNB cloud-native one-click trial, optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
-- **Verified**: 140 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks).
+- **Verified**: 160 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks).
 
 ## Architecture Overview
 
@@ -87,7 +87,7 @@ TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default
 # TIERMEM_WEB_AUTH_SECRET=change-me-to-a-long-random-secret
 ```
 
-The data directory defaults to `data/` under the repository root and the database defaults to `<data>/tiermem.db` (override with `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH`).
+The data directory defaults to `./data/` in a writable source checkout (root contains `pyproject.toml` and `src/tiermem/__init__.py`) for compatibility; when installed via `pip`/wheel outside a checkout it automatically falls back to the OS standard user data directory (Linux: `$XDG_DATA_HOME/tiermem` or `~/.local/share/tiermem`; macOS: `~/Library/Application Support/tiermem`; Windows: `%LOCALAPPDATA%/tiermem`) and is created automatically. The database defaults to `<data>/tiermem.db` (override with `TIERMEM_DATA_DIR` / `TIERMEM_DB_PATH`).
 
 ### 2. Run Locally
 
@@ -147,17 +147,24 @@ For public access, put it behind an HTTPS reverse proxy, for example exposing `h
 ### 5. Optional: Docker Deployment (Generic Example)
 
 ```bash
+# Recommended: docker-compose.yml + .env.example (mounts ./data:/data)
+cp .env.example .env
+docker compose up -d --build
+
+# Or run the image directly
 docker build -t tiermem-core .
 docker run -d --name tiermem-core \
-  -p 127.0.0.1:8421:8421 \
+  -p 127.0.0.1:8765:8765 \
   -v tiermem-data:/data \
   -e TIERMEM_TOKENS=change-me-to-a-long-random-token:default:default:default \
   tiermem-core
-curl -fsS http://127.0.0.1:8421/healthz
+curl -fsS http://127.0.0.1:8765/healthz
 ```
 
-- The image sets `TIERMEM_DATA_DIR=/data`, `TIERMEM_DB_PATH=/data/tiermem.db`, `TIERMEM_HOST=0.0.0.0`, `TIERMEM_PORT=8421` and defaults to `TIERMEM_ALLOW_LOCALHOST=false` (Bearer token required, avoiding permissive localhost trust in containers).
-- A platform-injected `PORT` overrides `TIERMEM_PORT`, falling back to `8421` when unset (for Cloud Run / Fly / regional container platforms).
+- The image sets `TIERMEM_DATA_DIR=/data`, `TIERMEM_HOST=0.0.0.0` and `TIERMEM_PORT=8765`; a platform-injected `PORT` or explicit `TIERMEM_PORT` still overrides the port (preserving existing 8421 or custom deployments).
+- The image no longer hardcodes `TIERMEM_ALLOW_LOCALHOST=false` (which locked out first-run users); if explicitly set to `false`, local anonymous trust is strictly disabled and Bearer Tokens are required.
+- On first start without `TIERMEM_TOKENS` or complete `TIERMEM_WEB_*`, startup logs print clear security guidance so users do not hit a silent `401`; configure credentials via `.env.example`.
+- Single-worker requirement: SQLite's single connection plus in-process locks, rate limiting and circuit breakers require exactly one HTTP worker per database; `--workers > 1` or `WEB_CONCURRENCY > 1` fails fast with an actionable error before startup. Never run multiple replicas against the same database.
 - Mount `/data` for persistence; Embedding / Reranker / LLM are optional enhancements.
 
 ## Connect an MCP Client
@@ -361,33 +368,35 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 ## Authentication and Security
 
 - **Public routes**: only `/healthz`, `/login`, `/api/web-auth/login`, `/api/web-auth/logout`, `/api/web-auth/me`.
-- **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`) are trusted by default when `TIERMEM_ALLOW_LOCALHOST=true`. Set it to `false` to require Bearer Tokens everywhere (the Docker image defaults to `false`).
-- **Bearer Tokens**: `TIERMEM_TOKENS` format is `token:tenant[:project[:agent[:user[:team]]]],...`; `TIERMEM_TOKEN` is a single-token shorthand (default tenant). Invalid tokens return `401` with `WWW-Authenticate: Bearer`.
-- **Web sessions**: enabled when `TIERMEM_WEB_USERNAME`, `TIERMEM_WEB_PASSWORD` and `TIERMEM_WEB_AUTH_SECRET` are all set; the Cookie is an HMAC-signed `HttpOnly; Secure; SameSite=Lax` token; default session is 12 hours, or `TIERMEM_WEB_SESSION_DAYS` (default 30 days) with remember-me; 10 failures per IP in 5 minutes trigger rate limiting.
-- **Secret hygiene**: the Write Gate detects and rejects common plaintext secrets/credentials and never sends secrets to external models; `tiermem.env` and `data/` are never committed; `data/settings.json` is written with mode `600`.
-- **Data operations**: `/api/backup` uses online SQLite `VACUUM INTO`; GC only sets `valid_until` / `archived` and never hard-deletes.
+- **Local trust**: only direct loopback requests without proxy marker headers (`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Real-IP`), with `TIERMEM_ALLOW_LOCALHOST=true` and a loopback or `TIERMEM_ALLOWED_HOSTS` allow-listed `Host`, get implicit local identity (DNS-rebinding guard). Explicitly setting `false` requires Bearer Tokens everywhere; the Docker image no longer defaults to `false`.
+- **Bearer Tokens**: `TIERMEM_TOKENS` format is `token:tenant[:project[:agent[:user[:team]]]],...`; `TIERMEM_TOKEN` is a single-token shorthand (default tenant). Invalid tokens return `401` with `WWW-Authenticate: Bearer`. Declare public reverse-proxy hostnames via `TIERMEM_ALLOWED_HOSTS`.
+- **Web sessions and CSRF**: enabled when `TIERMEM_WEB_USERNAME`, `TIERMEM_WEB_PASSWORD` and `TIERMEM_WEB_AUTH_SECRET` are all set; the Cookie is an HMAC-signed `HttpOnly; Secure; SameSite=Lax` token; default session is 12 hours, or `TIERMEM_WEB_SESSION_DAYS` (default 30 days) with remember-me; 10 failures per IP in 5 minutes trigger rate limiting. Cookie-authenticated writes require a same-origin `Origin` or `application/json` / `X-Tiermem-Requested-With: XMLHttpRequest`; cross-site `Origin` / `Sec-Fetch-Site` is rejected with `403`.
+- **ACL shadow warning**: the default `TIERMEM_V3_ACL_MODE=shadow` only audits would-be denials and does not enforce isolation; set `TIERMEM_V3_ACL_MODE=enforce` for multi-tenant isolation. Startup logs, `/healthz` and the top of the Web console show a prominent non-enforced warning.
+- **Secret hygiene**: the Write Gate detects and rejects common plaintext secrets/credentials and never sends secrets to external models; `tiermem.env` and `data/` are never committed; `data/settings.json` is atomically written with mode `0600` on POSIX. Environment-pinned API keys/settings always take precedence and cannot be overwritten from the UI; API/UI responses return only masked markers and `has_key`, never plaintext keys. Windows has no POSIX mode bits; use a per-user data directory and review NTFS ACLs.
+- **Data operations**: `/api/backup` uses online SQLite `VACUUM INTO`; GC only sets `valid_until` / `archived` and never hard-deletes; `mutation_log`, `/api/graph`, `/api/lint` and `/api/gc` are isolated to the caller's tenant.
 - See [SECURITY.md](./SECURITY.md) for the disclosure process.
 
 ## Configuration
 
-Environment variables override `data/settings.json` and built-in defaults. UI edits persist to `data/settings.json` (git-ignored, mode 600).
+Environment variables override `data/settings.json` and built-in defaults, and environment-pinned values are never overwritten by UI edits. UI edits persist to `data/settings.json` (git-ignored, POSIX mode 600; check per-user NTFS ACLs on Windows). API keys are returned only in masked form.
 
 | Variable | Default | Description |
 |---|---|---|
-| `TIERMEM_DATA_DIR` | `./data` | Data directory (git-ignored) |
+| `TIERMEM_DATA_DIR` | source checkout `./data`; OS user data dir when installed | Data directory (git-ignored; created with mode 0700) |
 | `TIERMEM_DB_PATH` | `<data>/tiermem.db` | SQLite database path |
 | `TIERMEM_HOST` / `TIERMEM_PORT` | `127.0.0.1` / `8765` | Bind address and port (container `PORT` env wins) |
 | `TIERMEM_DEFAULT_TENANT` | `default` | Default tenant |
 | `TIERMEM_DEFAULT_SCOPE` | `agent` | Default scope: `global` / `project` / `agent` |
 | `TIERMEM_DEFAULT_PROJECT` / `TIERMEM_DEFAULT_AGENT` | `default` | Default project and agent identity |
-| `TIERMEM_ALLOW_LOCALHOST` | `true` (Docker image: `false`) | Trust direct loopback requests |
+| `TIERMEM_ALLOW_LOCALHOST` | `true` | Trust direct loopback requests (explicit `false` requires Bearer) |
+| `TIERMEM_ALLOWED_HOSTS` | — | Comma-separated allowed `Host` list (reverse proxy/public domains; loopback always allowed) |
 | `TIERMEM_TOKENS` | — | Static bearer token map |
 | `TIERMEM_TOKEN` | — | Single-token shorthand (default tenant) |
 | `TIERMEM_WEB_USERNAME` / `TIERMEM_WEB_PASSWORD` | — | Web console username and password |
 | `TIERMEM_WEB_AUTH_SECRET` | — | Web session HMAC signing secret (required to enable Web login) |
 | `TIERMEM_WEB_SESSION_DAYS` | `30` | Remember-me session days (1–365) |
 | `TIERMEM_EMBED_BASE_URL` | — | OpenAI-compatible Embedding Base URL (enables semantic search) |
-| `TIERMEM_EMBED_API_KEY` | — | Embedding API key (env/local settings only) |
+| `TIERMEM_EMBED_API_KEY` | — | Embedding API key (env takes precedence; responses are masked) |
 | `TIERMEM_EMBED_MODEL` | `BAAI/bge-m3` | Embedding model |
 | `TIERMEM_EMBED_DIM` | `1024` | Embedding dimension |
 | `TIERMEM_EMBED_TIMEOUT` | `20.0` | Embedding timeout (seconds) |
@@ -396,7 +405,7 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 | `TIERMEM_CONSOLIDATE_EVERY_N_TURNS` | `25` | Buffered turns per consolidation (5–200) |
 | `TIERMEM_LLM_BASE_URL` / `TIERMEM_LLM_MODEL` / `TIERMEM_LLM_API_KEY` | — | OpenAI-compatible LLM config for consolidator |
 | `TIERMEM_V3_REVIEW_QUEUE` | `true` | Enable candidate review queue tools and APIs |
-| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL mode: `shadow` / `enforce` / `off` |
+| `TIERMEM_V3_ACL_MODE` | `shadow` | ACL mode: `shadow` (audit only, no isolation) / `enforce` (recommended for multi-tenant) / `off` |
 | `TIERMEM_RERANK_BASE_URL` / `TIERMEM_RERANK_API_KEY` | — | Reranker endpoint and key |
 | `TIERMEM_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Reranker model |
 | `TIERMEM_RERANK_TIMEOUT_MS` | `1000` | Reranker timeout in ms (50–2000) |
@@ -428,7 +437,7 @@ Environment variables override `data/settings.json` and built-in defaults. UI ed
 .venv/bin/python -m pytest -q
 ```
 
-There are currently **140** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn, a real stdio subprocess and `httpx.MockTransport`; no external model or notification gateway is called.
+There are currently **160** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn, a real stdio subprocess and `httpx.MockTransport`; no external model or notification gateway is called.
 
 ## Contributing and Security
 
