@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import sys
 
 import uvicorn
 
@@ -27,6 +28,13 @@ def _run_stdio(config: Config) -> None:
 
 
 def main() -> None:
+    argv = sys.argv[1:]
+    if argv and argv[0] in {"init", "pack"}:
+        from .cli import main_init, main_pack
+
+        code = main_init(argv[1:]) if argv[0] == "init" else main_pack(argv[1:])
+        raise SystemExit(code)
+
     parser = argparse.ArgumentParser(description="tiermem-core MCP server")
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)

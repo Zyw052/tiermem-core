@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tiermem-core"
-version = "1.0.2"
+version = "1.1.0"
 description = "Standalone single-file SQLite long-term memory hub for AI agents with MCP, REST and Web UI"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "LicenseRef-MIT-No-Claude"
 license-files = ["LICENSE"]
 authors = [{ name = "TierMem Contributors" }]
 keywords = ["mcp", "agent-memory", "rag", "knowledge-graph", "reranker", "sqlite", "ai-agent", "long-term-memory", "fts5"]
@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.23"]
+test = ["pytest>=8", "pytest-asyncio>=0.23", "tomli>=2; python_version < '3.11'"]
 
 [project.scripts]
 tiermem = "tiermem.__main__:main"

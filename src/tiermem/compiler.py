@@ -494,6 +494,7 @@ async def compile_context(
     prompt: str = "",
     max_lines: int = 8,
     max_chars: int = 900,
+    max_items: int | None = None,
     dry_run: bool = True,
     rerank_base_url: str = "",
     rerank_api_key: str = "",
@@ -763,6 +764,9 @@ async def compile_context(
                     breaker.record_failure()
                     logger.warning("compiler rerank failed (fail-open): %s", exc)
         mark("rerank", t_stage)
+
+        if max_items is not None:
+            memories = memories[: max(0, int(max_items))]
 
         # 6) compact pack_text (guardrails first, memories next, edges last)
         t_stage = time.monotonic()

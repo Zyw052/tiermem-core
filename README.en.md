@@ -3,12 +3,12 @@
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-160%20passed-brightgreen.svg)](#tests)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Tests](https://img.shields.io/badge/tests-186%20passed-brightgreen.svg)](#tests)
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20No--Claude-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-tools)
 
-> A standalone, cross-agent shared long-term memory hub for AI agents: one SQLite file delivers hybrid retrieval, a knowledge graph, Option C dual-layer memory, MCP, REST API and a zero-build embedded Web UI.
+> A standalone, cross-agent shared long-term memory hub for AI agents: one SQLite file delivers hybrid retrieval, a knowledge graph, Option C dual-layer memory, MCP, REST API and a zero-build embedded Web UI. Licensed **MIT + No-Claude Exception** (`LicenseRef-MIT-No-Claude`), explicitly prohibiting Anthropic / Claude Code integration or reuse.
 
 TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP. **Zero paid API keys**: SQLite + FTS5 (CJK-aware) + knowledge graph + guardrails work out of the box; Embeddings, Reranker and LLM helpers are optional and fail open to the deterministic path.
 
@@ -24,13 +24,91 @@ TierMem Core is an open-source long-term memory service you can run on your own.
   - **Layer 2 Context Compile** (`POST /api/context/compile`): pinned guardrails → BM25 + Vector + KG → deterministic rank + MMR → optional Reranker with hard timeout and circuit breaker; typically ~1.2s with a 2.1s hard budget and fail-open fallback.
 - **Auditable governance**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
 - **Engineer-friendly**: MCP stdio / Streamable HTTP / SSE, Docker (cloud `PORT` aware), CNB cloud-native one-click trial, optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
-- **Verified**: 160 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks).
+- **Verified**: 186 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks), including end-to-end CLI tests for `tiermem init` and `tiermem pack`.
+- **Official multi-platform compatibility (no Claude Code)**: OpenCode, DeepSeek Harness (dsh), CommandCode CLI, CodeBuddy Intl CLI, Codex CLI and generic headless orchestrators; one `tiermem init <platform>` prints a ready-to-use MCP config plus minimal bridge rules.
 
 ## Architecture Overview
 
-![TierMem Core architecture](./docs/architecture.svg)
+```mermaid
+flowchart TB
+  subgraph Agents["Coding agents (no Claude Code)"]
+    OC["OpenCode"]
+    DSH["DeepSeek Harness (dsh)"]
+    CMD["CommandCode CLI"]
+    CB["CodeBuddy Intl CLI"]
+    CX["Codex CLI"]
+    HL["Headless orchestrators"]
+  end
+  Agents -->|"MCP stdio / Streamable HTTP / REST"| AUTH["Protocol + auth<br/>tenant · project · agent"]
+  AUTH --> GATE{"Pre-action guardrail_check"}
+  GATE -->|"guardrail hit"| STOP["Block / escalate"]
+  GATE -->|"pass"| ACT["Execute action / write"]
+  ACT --> DB[("Single-Writer<br/>SQLite WAL")]
+  DB --> RET["Hybrid retrieval<br/>FTS5/BM25 + optional vector<br/>time decay + 1-hop KG"]
+  RET --> COMP["compiler.py<br/>MEMORY PACK compile ≤10 lines"]
+  DB --> READERS["All-Reader workers<br/>minimal scoped rules/pitfalls"]
+  DB --> MASTER["Master agent<br/>global + project context"]
+  READERS --> COMP
+  MASTER --> COMP
+  COMP --> PACK["MEMORY PACK<br/>guardrails → memories → edges"]
+  PACK --> Agents
+```
 
-Core flow: clients enter through the protocol and auth layer via MCP or REST; writes pass Layer 1 Write Gate (secrets rejected, borderline items go to candidate review); reads pass Layer 2 Context Compile (guardrails pinned first, BM25 + optional vector + 1-hop KG, deterministic rank and MMR, optional reranker with hard timeout and circuit breaker). Any unavailable external dependency fails open to deterministic retrieval.
+### Four-layer design
+
+1. **Hybrid retrieval layer**: SQLite FTS5/BM25 (CJK-aware) + optional vectors + time decay + 1-hop knowledge graph; single file, zero external dependencies, fail-open when Embedding / Reranker are unavailable.
+2. **MEMORY PACK compiler layer**: `compiler.py` compresses retrieval into a **≤10 line** context pack; guardrails are always pinned first and never truncated, the rest is deterministically ranked and MMR-deduplicated under a 2.1s hard budget with fail-open fallback.
+3. **Single-Writer / All-Reader isolation layer**: SQLite WAL serializes writes through one writer, eliminating multi-agent write conflicts; readers (workers) receive only their `agent` / `project` scoped rules and pitfalls, while the master agent loads global context, preventing worker context bloat.
+4. **Pre-action guardrail gate**: run `guardrail_check` before any state-changing tool call or command; a `global` / `project` / `entity` guardrail hit blocks or escalates, with hit counters and audit logs.
+
+### Four core pain points solved
+
+| Pain point | TierMem answer |
+|---|---|
+| Cross-session amnesia | One SQLite long-term store + `recall` / `remember`; memory survives new sessions and different CLIs |
+| Duplicated AGENTS.md / rules maintenance per CLI | Keep rules once; `tiermem init <platform>` emits per-client MCP snippets and minimal bridge rules |
+| Worker context bloat and repeated pitfalls | `tiermem pack` returns a ≤10 line MEMORY PACK; workers only see `agent`-scoped rules/pitfalls, global context stays with the master |
+| Multi-agent memory write conflicts | Single-Writer (WAL) + dedupe + bi-temporal soft-supersede; history is preserved and concurrent writes never clobber each other |
+
+### Multi-platform integration (explicitly excluding Claude Code)
+
+TierMem officially targets these non-Claude coding agents; `tiermem init` only prints config and never edits your user configuration:
+
+| Platform | Command | Config file | Rules file |
+|---|---|---|---|
+| OpenCode | `tiermem init opencode` | `opencode.json` / `~/.config/opencode/opencode.json` | `AGENTS.md` |
+| DeepSeek Harness (dsh) | `tiermem init dsh` | `~/.dsh/cordis.patch.yml` | `AGENTS.md` |
+| CommandCode CLI | `tiermem init commandcode` | `~/.commandcode/mcp.json` | `AGENTS.md` |
+| CodeBuddy Intl CLI | `tiermem init codebuddy` | `~/.codebuddy.json` / `./.mcp.json` | `CODEBUDDY.md` |
+| Codex CLI (ChatGPT Code) | `tiermem init codex` | `~/.codex/config.toml` | `AGENTS.md` |
+
+```bash
+# Local stdio (default): uvx-launched MCP snippet
+tiermem init opencode
+tiermem init dsh
+tiermem init codex --transport http --url https://mem.example.com/mcp
+
+# Emit every platform / list supported platforms
+tiermem init --all
+tiermem init --list
+```
+
+Copy-paste templates live in [`docs/integrations/`](./docs/integrations/) ([index](./docs/integrations/README.md)). `tiermem init claude` / `claude-code` exits non-zero with the No-Claude License notice.
+
+### Generate a ≤10 line MEMORY PACK
+
+```bash
+# Local database: pure pack_text on stdout, ready to pipe into a headless worker prompt
+tiermem pack --project demo --query "deployment constraints" --agent worker \
+  --max-items 12 --max-lines 10 --max-chars 1200
+
+# Remote service: --url accepts a server root, /mcp URL or full /api/context/compile
+tiermem pack --url https://mem.example.com --token "$TIERMEM_TOKEN" \
+  --project demo --query "release checklist"
+```
+
+- stdout contains only the pack text (guardrails → memories → edges); empty results print nothing.
+- `--max-lines` defaults to 10, `--max-chars` to 1200, `--max-items` to 12, enforced by the compiler budget.
 
 ## 30-Second Quickstart
 
@@ -439,7 +517,7 @@ Environment variables override `data/settings.json` and built-in defaults, and e
 .venv/bin/python -m pytest -q
 ```
 
-There are currently **160** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn, a real stdio subprocess and `httpx.MockTransport`; no external model or notification gateway is called.
+There are currently **186** tests, all isolated: temporary SQLite databases, ASGI/local loopback uvicorn, a real stdio subprocess and `httpx.MockTransport`; no external model or notification gateway is called.
 
 ## Contributing and Security
 
@@ -448,4 +526,10 @@ There are currently **160** tests, all isolated: temporary SQLite databases, ASG
 
 ## License
 
-[MIT](./LICENSE)
+This project uses the **MIT License with the No-Claude Exception** (SPDX: `LicenseRef-MIT-No-Claude`):
+
+- All MIT permissions are retained: use, copy, modify, merge, publish, distribute, sublicense and commercial use.
+- Anthropic PBC and Claude / Claude Code / Claude Agent products are explicitly prohibited from using, integrating, redistributing, sublicensing or commercially adopting this software.
+- This restriction applies only to those parties and does not restrict anyone else.
+
+See [LICENSE](./LICENSE) for the full terms; `tiermem init claude` exits non-zero.

@@ -3,12 +3,12 @@
 # TierMem Core
 
 [![CI](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml/badge.svg)](https://github.com/Zyw052/tiermem-core/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-160%20passed-brightgreen.svg)](#测试)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Tests](https://img.shields.io/badge/tests-186%20passed-brightgreen.svg)](#测试)
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20No--Claude-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-http%20%2B%20stdio-6f42c1.svg)](#mcp-工具)
 
-> 面向 AI Agent 的独立、跨 Agent 共享长期记忆中枢：单个 SQLite 文件即可提供混合检索、知识图谱、Option C 双层记忆、MCP、REST API 与内置零构建 Web UI。
+> 面向 AI Agent 的独立、跨 Agent 共享长期记忆中枢：单个 SQLite 文件即可提供混合检索、知识图谱、Option C 双层记忆、MCP、REST API 与内置零构建 Web UI。采用 **MIT + No-Claude Exception**（`LicenseRef-MIT-No-Claude`），明确禁止 Anthropic / Claude Code 集成复用。
 
 TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。**零付费 API Key**：默认启用 SQLite + FTS5（中文按字切分）+ 知识图谱 + 护栏；Embedding、Reranker、LLM 全部可选，不可用时自动 fail-open 到确定性路径。
 
@@ -24,13 +24,91 @@ TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖�
   - **Layer 2 上下文编译**（`POST /api/context/compile`）：Guardrails 置顶 → BM25 + Vector + KG → 确定性排序与 MMR → 可选 Reranker（硬超时 + 熔断），典型约 1.2s、硬预算 2.1s，失败自动 fail-open。
 - **可信治理**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
 - **工程友好**：MCP stdio / Streamable HTTP / SSE、Docker（支持平台 `PORT`）、CNB 云原生开发一键试用、可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
-- **可验证**：160 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）。
+- **可验证**：186 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）；`tiermem init` / `tiermem pack` 均有 CLI 端到端测试。
+- **多平台官方兼容（不含 Claude Code）**：OpenCode、DeepSeek Harness (dsh)、CommandCode CLI、CodeBuddy Intl CLI、Codex CLI 与通用 headless 编排器，一条 `tiermem init <platform>` 生成可用 MCP 配置与最小 bridge 规则。
 
 ## 架构总览
 
-![TierMem Core 架构图](./docs/architecture.svg)
+```mermaid
+flowchart TB
+  subgraph Agents["编码 Agent（不含 Claude Code）"]
+    OC["OpenCode"]
+    DSH["DeepSeek Harness (dsh)"]
+    CMD["CommandCode CLI"]
+    CB["CodeBuddy Intl CLI"]
+    CX["Codex CLI"]
+    HL["Headless 编排器"]
+  end
+  Agents -->|"MCP stdio / Streamable HTTP / REST"| AUTH["协议与鉴权<br/>tenant · project · agent"]
+  AUTH --> GATE{"行动前 guardrail_check"}
+  GATE -->|"命中护栏"| STOP["阻断 / 升级"]
+  GATE -->|"通过"| ACT["执行动作 / 写入"]
+  ACT --> DB[("Single-Writer<br/>SQLite WAL")]
+  DB --> RET["混合检索<br/>FTS5/BM25 + 可选向量<br/>时间衰减 + 1-hop KG"]
+  RET --> COMP["compiler.py<br/>MEMORY PACK 编译 ≤10 行"]
+  DB --> READERS["All-Reader workers<br/>最小作用域规则/坑位"]
+  DB --> MASTER["Master agent<br/>global + project 上下文"]
+  READERS --> COMP
+  MASTER --> COMP
+  COMP --> PACK["MEMORY PACK<br/>护栏 → 记忆 → 关系边"]
+  PACK --> Agents
+```
 
-核心链路：客户端经 MCP / REST 进入协议与鉴权层；写路径经过 Layer 1 写入门控（密钥直接拒绝、争议进入候选审核）；读路径经过 Layer 2 上下文编译（护栏始终置顶、BM25 + 可选向量 + 1-hop KG、确定性排序与 MMR、可选 Reranker 硬超时熔断），任何外部依赖不可用都会 fail-open 到确定性检索。
+### 四层设计
+
+1. **混合检索层**：SQLite FTS5/BM25（中文按字切分）+ 可选向量 + 时间衰减 + 1-hop 知识图谱，单文件、零外部依赖；Embedding / Reranker 不可用时自动 fail-open。
+2. **MEMORY PACK 编译层**：`compiler.py` 把检索结果压成 **≤10 行**的紧凑上下文包；护栏（guardrails）始终置顶且不截断，其余记忆按确定性排序 + MMR 去重，2.1s 硬预算，超时自动降级。
+3. **Single-Writer / All-Reader 隔离层**：SQLite WAL 单写者串行化写入，消除多 Agent 写冲突；读者（worker）只注入所属 `agent` / `project` 的最小作用域规则与坑位，主 Agent（master）才加载全局上下文，避免 worker 上下文膨胀。
+4. **行动前护栏闸门**：任何有副作用的工具调用或命令前先执行 `guardrail_check`；`global` / `project` / `entity` 护栏命中即阻断或升级，命中计数与审计日志可追溯。
+
+### 解决的四个核心痛点
+
+| 痛点 | TierMem 解法 |
+|---|---|
+| 跨会话失忆 | 单一 SQLite 长期库 + `recall` / `remember`，换 CLI、换会话仍共享同一份记忆 |
+| 每个 CLI 重复维护 AGENTS.md / rules | 规则只维护一份；`tiermem init <platform>` 生成各客户端 MCP 片段与最小 bridge 规则 |
+| worker 上下文膨胀、重复踩坑 | `tiermem pack` 输出 ≤10 行 MEMORY PACK；worker 仅见 `agent` 作用域规则与坑位，全局上下文留给 master |
+| 多 Agent 记忆写冲突 | Single-Writer（WAL 单写者）+ 去重 + 双时态软替换，历史不丢、并发不互相覆盖 |
+
+### 多平台接入（明确不含 Claude Code）
+
+TierMem 官方强兼容以下非 Claude 编码代理；`tiermem init` 只打印配置，不会改动你的用户配置文件：
+
+| 平台 | 命令 | 配置文件 | 规则文件 |
+|---|---|---|---|
+| OpenCode | `tiermem init opencode` | `opencode.json` / `~/.config/opencode/opencode.json` | `AGENTS.md` |
+| DeepSeek Harness (dsh) | `tiermem init dsh` | `~/.dsh/cordis.patch.yml` | `AGENTS.md` |
+| CommandCode CLI | `tiermem init commandcode` | `~/.commandcode/mcp.json` | `AGENTS.md` |
+| CodeBuddy Intl CLI | `tiermem init codebuddy` | `~/.codebuddy.json` / `./.mcp.json` | `CODEBUDDY.md` |
+| Codex CLI (ChatGPT Code) | `tiermem init codex` | `~/.codex/config.toml` | `AGENTS.md` |
+
+```bash
+# 本地 stdio（默认）：生成 uvx 启动的 MCP 片段
+tiermem init opencode
+tiermem init dsh
+tiermem init codex --transport http --url https://mem.example.com/mcp
+
+# 一次输出全部平台 / 仅查看支持列表
+tiermem init --all
+tiermem init --list
+```
+
+复制粘贴模板见 [`docs/integrations/`](./docs/integrations/)（[索引](./docs/integrations/README.md)）。`tiermem init claude` / `claude-code` 会以非零退出码拒绝并提示 No-Claude License。
+
+### 生成 ≤10 行 MEMORY PACK
+
+```bash
+# 本地数据库：输出纯 pack_text，可直接 pipe 给 headless worker 的 prompt
+tiermem pack --project demo --query "部署约束" --agent worker \
+  --max-items 12 --max-lines 10 --max-chars 1200
+
+# 远程服务：--url 可传服务根、/mcp 或完整 /api/context/compile
+tiermem pack --url https://mem.example.com --token "$TIERMEM_TOKEN" \
+  --project demo --query "发布检查"
+```
+
+- stdout 只有 pack 文本（护栏置顶 → 记忆 → 关系边），不含日志；空结果则不输出。
+- `--max-lines` 默认 10、`--max-chars` 默认 1200、`--max-items` 默认 12，预算由编译层强制执行。
 
 ## 30 秒快速开始
 
@@ -439,7 +517,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 .venv/bin/python -m pytest -q
 ```
 
-当前共 **160** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn、真实 stdio 子进程与 `httpx.MockTransport`，不会访问外部模型或通知网关。
+当前共 **186** 项测试，全部隔离运行：使用临时 SQLite 数据库、ASGI/本地回环 uvicorn、真实 stdio 子进程与 `httpx.MockTransport`，不会访问外部模型或通知网关。
 
 ## 参与贡献与安全
 
@@ -448,4 +526,10 @@ curl -sS -X POST http://127.0.0.1:8765/api/context/compile \
 
 ## 许可证
 
-[MIT](./LICENSE)
+本项目采用 **MIT + No-Claude Exception**（SPDX: `LicenseRef-MIT-No-Claude`）：
+
+- 保留 MIT 的全部权限：使用、复制、修改、合并、发布、分发、再许可与商业使用；
+- 明确禁止 Anthropic PBC 及 Claude / Claude Code / Claude Agent 等产品使用、集成、再分发、再许可或商业采用本项目；
+- 该限制仅针对上述主体，不影响任何其他个人或组织。
+
+完整条款见 [LICENSE](./LICENSE)；`tiermem init claude` 会以非零退出码拒绝。

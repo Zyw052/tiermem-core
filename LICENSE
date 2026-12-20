@@ -1,4 +1,5 @@
-MIT License
+MIT License with No-Claude Exception
+SPDX-License-Identifier: LicenseRef-MIT-No-Claude
 
 Copyright (c) 2026 TierMem Contributors
 
@@ -11,6 +12,23 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+ADDITIONAL TERM - NO-CLAUDE EXCEPTION
+
+Notwithstanding the permissions granted above, no license, right, or
+permission is granted to Anthropic PBC, or to any product, service, agent,
+model, or derivative work that is operated by, branded by, distributed by,
+or primarily intended for use with Anthropic PBC, including but not limited
+to "Claude", "Claude Code", "Claude Agent", "Claude Code-compatible agent
+products", and any successor or substantially similar product (collectively,
+the "Anthropic Parties"), to use, reproduce, modify, integrate, combine,
+redistribute, sublicense, sell, or commercially exploit the Software, in
+whole or in part. Any use of the Software by or for an Anthropic Party is
+outside the scope of this License and requires a separate written license
+from the copyright holders.
+
+This exception applies only to the Anthropic Parties named above and does not
+restrict any other person or entity.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

@@ -2236,6 +2236,12 @@ def create_app(config: Config | None = None) -> Any:
         else:
             agent_value = identity.agent_id
         dry_run = _safe_bool(body.get("dry_run"), True)
+        max_items_raw = body.get("max_items")
+        max_items = (
+            None
+            if max_items_raw in (None, "")
+            else _safe_int(max_items_raw, 0)
+        )
         rerank_key = config.rerank_api_key or config.embed_api_key
         result = await compile_context(
             engine,
@@ -2248,6 +2254,7 @@ def create_app(config: Config | None = None) -> Any:
             prompt=str(body.get("prompt") or ""),
             max_lines=_safe_int(body.get("max_lines"), 8),
             max_chars=_safe_int(body.get("max_chars"), 900),
+            max_items=max_items,
             dry_run=dry_run,
             rerank_base_url=config.rerank_base_url,
             rerank_api_key=rerank_key,
