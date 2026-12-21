@@ -52,7 +52,7 @@ Documentation = "https://github.com/Zyw052/tiermem-core#readme"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tiermem = ["web/*.html"]
+tiermem = ["web/*.html", "web/*.js", "web/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

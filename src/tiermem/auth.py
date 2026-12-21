@@ -1,6 +1,6 @@
 """Authentication and identity resolution for tiermem-core.
 
-* ``/healthz``, ``/login`` and ``/api/web-auth/*`` are public.
+* ``/healthz``, ``/login``, static UI assets and ``/api/web-auth/*`` are public.
 * ``/mcp``, ``/sse``, ``/messages/`` require ``Authorization: Bearer <token>``
   (static tokens from ``TIERMEM_TOKENS``); localhost trust applies only to
   direct, non-proxied loopback requests when ``TIERMEM_ALLOW_LOCALHOST`` is on.
@@ -27,6 +27,9 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}
 _PUBLIC_EXACT = {
     "/healthz",
     "/login",
+    "/app.js",
+    "/i18n.js",
+    "/styles.css",
     "/api/web-auth/login",
     "/api/web-auth/logout",
     "/api/web-auth/me",

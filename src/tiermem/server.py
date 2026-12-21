@@ -4,7 +4,7 @@ One process serves:
   * ``/mcp``            Streamable HTTP MCP
   * ``/sse`` + ``/messages/``  legacy SSE fallback
   * ``/healthz``        public health probe
-  * ``/`` and ``/ui``   embedded zero-build Web UI
+  * ``/`` and ``/ui``   zero-build Web UI (index + app.js/i18n.js/styles.css)
   * ``/api/*``          REST for the UI (status / memories / config / backup)
 
 Authentication is localhost-trust or Bearer (see :mod:`tiermem.auth`).
@@ -67,8 +67,9 @@ TOOL_NAMES = [
     "guardrail_check",
 ]
 
-_WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
-_LOGIN_HTML = Path(__file__).resolve().parent / "web" / "login.html"
+_WEB_DIR = Path(__file__).resolve().parent / "web"
+_WEB_INDEX = _WEB_DIR / "index.html"
+_LOGIN_HTML = _WEB_DIR / "login.html"
 _MAX_FACTS = 24
 _SECRET_PATTERN = re.compile(
     r"(?i)(password|passwd|pwd|secret|api[_-]?key|bearer\s+[a-z0-9._-]{8,}|"
@@ -1101,6 +1102,27 @@ def create_app(config: Config | None = None) -> Any:
     async def index(request: Request) -> Response:
         html = _WEB_INDEX.read_text("utf-8")
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    async def app_js(request: Request) -> Response:
+        return FileResponse(
+            _WEB_DIR / "app.js",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def i18n_js(request: Request) -> Response:
+        return FileResponse(
+            _WEB_DIR / "i18n.js",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def styles_css(request: Request) -> Response:
+        return FileResponse(
+            _WEB_DIR / "styles.css",
+            media_type="text/css",
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def login_page(request: Request) -> Response:
         html = _LOGIN_HTML.read_text("utf-8")
@@ -2298,6 +2320,9 @@ def create_app(config: Config | None = None) -> Any:
         ("/api/web-auth/me", api_web_auth_me, ["GET"]),
         ("/", index, ["GET"]),
         ("/ui", index, ["GET"]),
+        ("/app.js", app_js, ["GET"]),
+        ("/i18n.js", i18n_js, ["GET"]),
+        ("/styles.css", styles_css, ["GET"]),
         ("/api/status", api_status, ["GET"]),
         ("/api/memories", api_memories, ["GET"]),
         ("/api/memories", api_add_memory, ["POST"]),

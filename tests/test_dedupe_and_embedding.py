@@ -145,15 +145,18 @@ async def test_ui_is_simplified_chinese(local_client):
     async with local_client() as c:
         response = await c.get("/")
         assert response.status_code == 200
-        body = response.text
-        assert 'lang="zh-CN"' in body
-        for text in (
-            "记忆列表", "刷新", "下载数据库", "设置", "搜索",
-            "测试 Embedding 连通", "保存设置", "半衰期",
-            "默认作用域", "默认项目", "登录状态", "退出", "客户端 MCP 配置",
-            "记忆内容", "保存记忆",
-        ):
-            assert text in body
-        assert "Antigravity" in body
-        assert "Memories" not in body
-        assert "Save settings" not in body
+        html = response.text
+        i18n_js = (await c.get("/i18n.js")).text
+        app_js = (await c.get("/app.js")).text
+    body = html + "\n" + i18n_js + "\n" + app_js
+    assert 'lang="zh-CN"' in html
+    for text in (
+        "记忆", "刷新", "下载数据库", "设置", "搜索",
+        "测试 Embedding 连通", "保存设置", "半衰期",
+        "默认作用域", "默认项目", "身份与鉴权", "退出登录", "MCP 客户端接入",
+        "记忆内容", "保存记忆",
+    ):
+        assert text in body
+    assert "Antigravity" in app_js
+    assert "Memories" not in html
+    assert "Save settings" not in html

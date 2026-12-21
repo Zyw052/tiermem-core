@@ -188,8 +188,12 @@ async def test_health_status_and_ui_surface_acl_shadow_warning(local_client):
             for notice in status["config"]["security_notices"]
         )
         html = (await client.get("/")).text
-        assert "aclShadowBadge" in html
-        assert "ACL shadow" in html
+        app_js = (await client.get("/app.js")).text
+        i18n_js = (await client.get("/i18n.js")).text
+        assert "./app.js" in html
+        assert "v3_acl_mode" in app_js
+        assert "security_notices" in app_js
+        assert "安全提示" in i18n_js
 
 
 def test_settings_env_precedence_masking_and_posix_mode(tmp_path):

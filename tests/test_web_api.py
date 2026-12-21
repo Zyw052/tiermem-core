@@ -11,9 +11,25 @@ async def test_ui_served(local_client):
             assert response.status_code == 200
             assert "text/html" in response.headers["content-type"]
             body = response.text
-            assert "tiermem" in body
-            assert "/api/memories" in body
-            assert "Antigravity" in body
+            assert "TierMem" in body
+            assert "./app.js" in body
+            assert "./i18n.js" in body
+            assert "./styles.css" in body
+
+        app_js = await c.get("/app.js")
+        assert app_js.status_code == 200
+        assert "javascript" in app_js.headers["content-type"]
+        assert "/api/memories" in app_js.text
+        assert "Antigravity" in app_js.text
+
+        i18n_js = await c.get("/i18n.js")
+        assert i18n_js.status_code == 200
+        assert "javascript" in i18n_js.headers["content-type"]
+        assert "记忆控制台" in i18n_js.text
+
+        styles_css = await c.get("/styles.css")
+        assert styles_css.status_code == 200
+        assert "text/css" in styles_css.headers["content-type"]
 
 
 async def test_status_shape(local_client):
@@ -106,10 +122,12 @@ async def test_config_get_and_set(local_client, config):
 
 async def test_ui_uses_session_cookie_and_logout(local_client):
     async with local_client() as c:
-        body = (await c.get("/")).text
-    assert 'credentials: "same-origin"' in body
-    assert 'id="btnLogout"' in body
-    assert '/api/web-auth/logout' in body
-    assert 'id="authModal"' not in body
-    assert "tiermem.token" not in body
-    assert 'value="all" selected' in body
+        html = (await c.get("/")).text
+        app_js = (await c.get("/app.js")).text
+        i18n_js = (await c.get("/i18n.js")).text
+    combined = html + "\n" + app_js + "\n" + i18n_js
+    assert 'credentials: "same-origin"' in app_js
+    assert "/api/web-auth/logout" in app_js
+    assert "退出登录" in i18n_js
+    assert 'id="authModal"' not in html
+    assert "tiermem.token" not in combined
