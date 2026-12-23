@@ -10,6 +10,12 @@
 
 > A standalone, cross-agent shared long-term memory hub for AI agents: one SQLite file delivers hybrid retrieval, a knowledge graph, Option C dual-layer memory, MCP, REST API and a zero-build embedded Web UI. Licensed **MIT + No-Claude Exception** (`LicenseRef-MIT-No-Claude`), explicitly prohibiting Anthropic / Claude Code integration or reuse.
 
+<sub>Note: unrelated to the academic TierMem project by FreedomIntelligence; this is a deployable engineering implementation for shared memory across multiple agents.</sub>
+
+```bash
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transport stdio
+```
+
 TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP. **Zero paid API keys**: SQLite + FTS5 (CJK-aware) + knowledge graph + guardrails work out of the box; Embeddings, Reranker and LLM helpers are optional and fail open to the deterministic path.
 
 ## Highlights
@@ -22,7 +28,7 @@ TierMem Core is an open-source long-term memory service you can run on your own.
 - **Option C dual-layer memory**:
   - **Layer 1 Write Gate** (`POST /api/write-gate`, or `gate=true` on `remember` / `ingest_turn`): deterministic rules first, optional LLM refinement; returns `accept` / `candidate` / `reject`; secrets and credentials are never sent to external models.
   - **Layer 2 Context Compile** (`POST /api/context/compile`): pinned guardrails → BM25 + Vector + KG → deterministic rank + MMR → optional Reranker with hard timeout and circuit breaker; typically ~1.2s with a 2.1s hard budget and fail-open fallback.
-- **Auditable governance**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
+- **Auditable governance (glass-box)**: `revision`, `evidence_refs`, `memory_evidence`, candidate review queue, `audit_log`, `mutation_log`, bi-temporal soft-supersede, with writes, mutations and candidate reviews fully inspectable (glass-box auditability), plus `shadow` / `enforce` / `off` ACL modes and agent loadouts.
 - **Engineer-friendly**: MCP stdio / Streamable HTTP / SSE, Docker (cloud `PORT` aware), CNB cloud-native one-click trial, optional N-turn LLM consolidator, zero-LLM maintenance preview and skill drafts, `VACUUM INTO` online backup, controlled archival GC (never hard-deletes), and an embedded Chinese Web console.
 - **Verified**: 186 automated tests, fully isolated (temporary SQLite, ASGI/local loopback uvicorn, real stdio subprocess, HTTP MockTransport; no external gateway or model callbacks), including end-to-end CLI tests for `tiermem init` and `tiermem pack`.
 - **Official multi-platform compatibility (no Claude Code)**: OpenCode, DeepSeek Harness (dsh), CommandCode CLI, CodeBuddy Intl CLI, Codex CLI and generic headless orchestrators; one `tiermem init <platform>` prints a ready-to-use MCP config plus minimal bridge rules.

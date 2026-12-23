@@ -10,6 +10,12 @@
 
 > 面向 AI Agent 的独立、跨 Agent 共享长期记忆中枢：单个 SQLite 文件即可提供混合检索、知识图谱、Option C 双层记忆、MCP、REST API 与内置零构建 Web UI。采用 **MIT + No-Claude Exception**（`LicenseRef-MIT-No-Claude`），明确禁止 Anthropic / Claude Code 集成复用。
 
+<sub>注：与学术论文 TierMem（FreedomIntelligence）无关，本项目是可独立部署的工程实现，面向多 Agent 共享记忆。</sub>
+
+```bash
+uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transport stdio
+```
+
 TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。**零付费 API Key**：默认启用 SQLite + FTS5（中文按字切分）+ 知识图谱 + 护栏；Embedding、Reranker、LLM 全部可选，不可用时自动 fail-open 到确定性路径。
 
 ## 核心亮点
@@ -22,7 +28,7 @@ TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖�
 - **Option C 双层记忆**：
   - **Layer 1 写入门控**（`POST /api/write-gate`，或 `remember` / `ingest_turn` 的 `gate=true`）：确定性规则优先，可选 LLM 精修；输出 `accept` / `candidate` / `reject`，密钥与凭据永不下发外部模型。
   - **Layer 2 上下文编译**（`POST /api/context/compile`）：Guardrails 置顶 → BM25 + Vector + KG → 确定性排序与 MMR → 可选 Reranker（硬超时 + 熔断），典型约 1.2s、硬预算 2.1s，失败自动 fail-open。
-- **可信治理**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
+- **可信治理（玻璃箱）**：`revision`、`evidence_refs`、`memory_evidence`、候选审核队列、`audit_log`、`mutation_log`、双时态软替换，写入、变更与候选审核全程可查（玻璃箱可审计），以及 `shadow` / `enforce` / `off` ACL 模式与 Agent Loadout。
 - **工程友好**：MCP stdio / Streamable HTTP / SSE、Docker（支持平台 `PORT`）、CNB 云原生开发一键试用、可选 N 轮对话 LLM 归纳器、零 LLM 维护预览与 Skill 草稿、`VACUUM INTO` 在线备份、受控归档 GC（永不硬删除）、中文内置 Web 控制台。
 - **可验证**：186 项自动化测试，全部隔离运行（临时 SQLite、ASGI/本地 uvicorn、HTTP MockTransport，无外部网关或模型回调）；`tiermem init` / `tiermem pack` 均有 CLI 端到端测试。
 - **多平台官方兼容（不含 Claude Code）**：OpenCode、DeepSeek Harness (dsh)、CommandCode CLI、CodeBuddy Intl CLI、Codex CLI 与通用 headless 编排器，一条 `tiermem init <platform>` 生成可用 MCP 配置与最小 bridge 规则。
