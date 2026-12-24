@@ -18,6 +18,16 @@ uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transpor
 
 TierMem Core 是一个可独立部署的开源长期记忆服务。它不依赖外部向量数据库、PostgreSQL、Redis、Milvus、numpy 或前端构建链，默认以单个 Python 进程运行，让多个 Agent 通过 MCP 或 HTTP 共享同一份长期记忆。**零付费 API Key**：默认启用 SQLite + FTS5（中文按字切分）+ 知识图谱 + 护栏；Embedding、Reranker、LLM 全部可选，不可用时自动 fail-open 到确定性路径。
 
+## 界面预览
+
+![TierMem Web 控制台总览](./docs/assets/web-console-overview.png)
+
+| 记忆列表 | 护栏与上下文检查 |
+| --- | --- |
+| ![TierMem 记忆列表视图](./docs/assets/web-console-memories.png) | ![TierMem 护栏视图](./docs/assets/web-console-guardrails.png) |
+
+<sub>截图来自 `scripts/seed_demo.py` 灌入纯虚构数据的本地演示实例，不含任何真实凭据或隐私数据。</sub>
+
 ## 核心亮点
 
 - **跨 Agent 共享记忆**：`global` / `project` / `agent` 三级作用域；更宽作用域对更窄调用方可见，支持多客户端（MCP stdio、Streamable HTTP、SSE 与 REST）共享同一记忆库。

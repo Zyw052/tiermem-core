@@ -18,6 +18,16 @@ uvx --from git+https://github.com/Zyw052/tiermem-core.git tiermem-mcp --transpor
 
 TierMem Core is an open-source long-term memory service you can run on your own. It does not depend on an external vector database, PostgreSQL, Redis, Milvus, numpy or a frontend build chain. It runs as a single Python process by default so multiple agents can share the same long-term memory over MCP or HTTP. **Zero paid API keys**: SQLite + FTS5 (CJK-aware) + knowledge graph + guardrails work out of the box; Embeddings, Reranker and LLM helpers are optional and fail open to the deterministic path.
 
+## Web UI Preview
+
+![TierMem Web Console overview](./docs/assets/web-console-overview.png)
+
+| Memories | Guardrails |
+| --- | --- |
+| ![TierMem memories view](./docs/assets/web-console-memories.png) | ![TierMem guardrails view](./docs/assets/web-console-guardrails.png) |
+
+<sub>Captured from a local demo instance seeded by `scripts/seed_demo.py` with fictional data only — no real credentials or private data.</sub>
+
 ## Highlights
 
 - **Cross-agent shared memory**: `global` / `project` / `agent` scopes; wider scopes stay visible to narrower callers, and multiple clients (MCP stdio, Streamable HTTP, SSE and REST) share one store.
